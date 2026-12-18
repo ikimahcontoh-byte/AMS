@@ -24,7 +24,9 @@ import {
   Pencil,
   Trash2,
   LogOut,
-  X
+  X,
+  KeyRound,
+  ShieldCheck
 } from 'lucide-react';
 import {
   AppUser,
@@ -39,6 +41,7 @@ import {
 } from '../../types';
 import { formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
+import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -46,7 +49,7 @@ interface SettingViewProps {
   meterRecords?: MeterRecord[];
   transactions?: PaymentTransaction[];
   periodReports?: ArchivedPeriodReport[];
-  onUpdateSettings: (newSettings: SystemSettings) => void;
+  onUpdateSettings: (newSettings: SystemSettings, alasan: string) => void;
   onExportJson: () => void;
   onImportJson: (jsonString: string) => void;
   onResetDefault: () => void;
@@ -74,6 +77,10 @@ interface SettingViewProps {
   onDeleteUser?: (userId: string) => Promise<{ success: boolean; message: string }>;
   onForceLogoutUser?: (userId: string) => Promise<{ success: boolean; message: string }>;
   onRefreshUsers?: () => Promise<void>;
+  onChangeOwnPassword?: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; message: string }>;
   onLogout?: () => void;
   onRequestConfirm?: (
     title: string,
@@ -110,15 +117,20 @@ export const SettingView: React.FC<SettingViewProps> = ({
   onDeleteUser,
   onForceLogoutUser,
   onRefreshUsers,
+  onChangeOwnPassword,
+  onLogout,
   onRequestConfirm,
   onShowToast
 }) => {
+  const isAdmin = !currentUser || currentUser.role === 'admin';
   const formattedActivePeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const [formSettings, setFormSettings] = useState<SystemSettings>({
     ...settings,
     periodeAktif: formattedActivePeriode
   });
   const [tarifInput, setTarifInput] = useState<string>(String(settings.tarifDefault ?? 0));
+  const [changeReason, setChangeReason] = useState<string>('');
+  const [settingsError, setSettingsError] = useState<string>('');
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [webAppUrlInput, setWebAppUrlInput] = useState(syncConfig.webAppUrl || '');
   const [isWebAppUrlEditable, setIsWebAppUrlEditable] = useState(false);
@@ -148,6 +160,15 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [editModalError, setEditModalError] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [forcingLogoutId, setForcingLogoutId] = useState<string | null>(null);
+
+  // State Modal Ganti Password Saya (Admin & Petugas)
+  const [isChangePwModalOpen, setIsChangePwModalOpen] = useState(false);
+  const [ownCurrentPassword, setOwnCurrentPassword] = useState('');
+  const [ownNewPassword, setOwnNewPassword] = useState('');
+  const [ownConfirmPassword, setOwnConfirmPassword] = useState('');
+  const [showOwnPasswords, setShowOwnPasswords] = useState(false);
+  const [isChangingOwnPw, setIsChangingOwnPw] = useState(false);
+  const [ownPwError, setOwnPwError] = useState<string | null>(null);
 
   useEffect(() => {
     setFormSettings({
@@ -181,11 +202,21 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateSettings({
-      ...formSettings,
-      periodeAktif: formattedActivePeriode,
-      tarifDefault: Number(tarifInput) || 0
-    });
+    const cleanReason = changeReason.trim();
+    if (cleanReason.length < 5) {
+      setSettingsError('Alasan perubahan pengaturan wajib diisi minimal 5 karakter.');
+      return;
+    }
+    setSettingsError('');
+    onUpdateSettings(
+      {
+        ...formSettings,
+        periodeAktif: formattedActivePeriode,
+        tarifDefault: Number(tarifInput) || 0
+      },
+      cleanReason
+    );
+    setChangeReason('');
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
     onShowToast?.('Pengaturan sistem berhasil disimpan.', 'success', 'Tersimpan');
@@ -238,8 +269,9 @@ export const SettingView: React.FC<SettingViewProps> = ({
       setUserFeedback({ type: 'error', message: 'Username, password, dan nama lengkap wajib diisi.' });
       return;
     }
-    if (newPassword.length < 4) {
-      setUserFeedback({ type: 'error', message: 'Password minimal 4 karakter.' });
+    const pwCheck = validateNewPassword(newPassword, cleanUsername);
+    if (!pwCheck.ok) {
+      setUserFeedback({ type: 'error', message: pwCheck.message });
       return;
     }
 
@@ -292,9 +324,12 @@ export const SettingView: React.FC<SettingViewProps> = ({
     e.preventDefault();
     if (!editingUser || !onUpdateUser) return;
 
-    if (editPassword && editPassword.length < 4) {
-      setEditModalError('Password baru minimal 4 karakter.');
-      return;
+    if (editPassword) {
+      const editPwCheck = validateNewPassword(editPassword, editingUser.username);
+      if (!editPwCheck.ok) {
+        setEditModalError(editPwCheck.message);
+        return;
+      }
     }
 
     setIsUpdatingUser(true);
@@ -347,6 +382,266 @@ export const SettingView: React.FC<SettingViewProps> = ({
     }
   };
 
+  const openChangePwModal = () => {
+    setOwnCurrentPassword('');
+    setOwnNewPassword('');
+    setOwnConfirmPassword('');
+    setShowOwnPasswords(false);
+    setOwnPwError(null);
+    setIsChangePwModalOpen(true);
+  };
+
+  const closeChangePwModal = () => {
+    if (isChangingOwnPw) return;
+    setIsChangePwModalOpen(false);
+    setOwnCurrentPassword('');
+    setOwnNewPassword('');
+    setOwnConfirmPassword('');
+    setOwnPwError(null);
+  };
+
+  const handleSubmitChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onChangeOwnPassword) return;
+    if (!ownCurrentPassword || !ownNewPassword || !ownConfirmPassword) {
+      setOwnPwError('Semua kolom password wajib diisi.');
+      return;
+    }
+    const pwCheck = validateNewPassword(ownNewPassword, currentUser?.username);
+    if (!pwCheck.ok) {
+      setOwnPwError(pwCheck.message);
+      return;
+    }
+    if (ownNewPassword === ownCurrentPassword) {
+      setOwnPwError('Password baru harus berbeda dari password saat ini.');
+      return;
+    }
+    if (ownNewPassword !== ownConfirmPassword) {
+      setOwnPwError('Konfirmasi password baru tidak cocok.');
+      return;
+    }
+
+    setIsChangingOwnPw(true);
+    setOwnPwError(null);
+    const result = await onChangeOwnPassword(ownCurrentPassword, ownNewPassword);
+    setIsChangingOwnPw(false);
+
+    if (result.success) {
+      setIsChangePwModalOpen(false);
+      setOwnCurrentPassword('');
+      setOwnNewPassword('');
+      setOwnConfirmPassword('');
+      onShowToast?.(result.message || 'Password berhasil diperbarui.', 'success', 'Password Diperbarui');
+    } else {
+      setOwnPwError(result.message);
+    }
+  };
+
+  const changePasswordModal = isChangePwModalOpen ? (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="change-own-pw-modal-title"
+    >
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/90">
+          <div>
+            <h4 id="change-own-pw-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-cyan-400" />
+              <span>Ganti Password Saya</span>
+            </h4>
+            {currentUser && (
+              <p className="text-xs text-slate-400 mt-0.5">
+                {currentUser.namaLengkap} (<span className="font-mono text-cyan-300">@{currentUser.username}</span>)
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={closeChangePwModal}
+            disabled={isChangingOwnPw}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Tutup modal ganti password"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmitChangeOwnPassword} className="p-5 space-y-4">
+          {ownPwError && (
+            <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{ownPwError}</span>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="own-current-password" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Password Saat Ini *
+            </label>
+            <input
+              id="own-current-password"
+              type={showOwnPasswords ? 'text' : 'password'}
+              autoComplete="current-password"
+              value={ownCurrentPassword}
+              onChange={(e) => {
+                setOwnCurrentPassword(e.target.value);
+                if (ownPwError) setOwnPwError(null);
+              }}
+              placeholder="Masukkan password saat ini"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="own-new-password" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Password Baru *
+            </label>
+            <input
+              id="own-new-password"
+              type={showOwnPasswords ? 'text' : 'password'}
+              autoComplete="new-password"
+              minLength={MIN_PASSWORD_LENGTH}
+              value={ownNewPassword}
+              onChange={(e) => {
+                setOwnNewPassword(e.target.value);
+                if (ownPwError) setOwnPwError(null);
+              }}
+              placeholder={`Minimal ${MIN_PASSWORD_LENGTH} karakter, beda dari username`}
+              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="own-confirm-password" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Konfirmasi Password Baru *
+            </label>
+            <input
+              id="own-confirm-password"
+              type={showOwnPasswords ? 'text' : 'password'}
+              autoComplete="new-password"
+              minLength={MIN_PASSWORD_LENGTH}
+              value={ownConfirmPassword}
+              onChange={(e) => {
+                setOwnConfirmPassword(e.target.value);
+                if (ownPwError) setOwnPwError(null);
+              }}
+              placeholder="Ulangi password baru"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none"
+              required
+            />
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showOwnPasswords}
+              onChange={(e) => setShowOwnPasswords(e.target.checked)}
+              className="rounded border-slate-700 text-cyan-500 focus:ring-cyan-500"
+            />
+            <span>Tampilkan password</span>
+          </label>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Setelah password diganti, sesi login Anda di perangkat lain akan otomatis diputus demi keamanan.
+          </p>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={closeChangePwModal}
+              disabled={isChangingOwnPw}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={isChangingOwnPw}
+              className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              {isChangingOwnPw ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Simpan Password</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
+  if (!isAdmin && currentUser) {
+    return (
+      <div className="space-y-6 max-w-2xl">
+        <div className="bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-2xl">
+          <h2 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-cyan-400" />
+            <span>Pengaturan Akun</span>
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            Kelola keamanan password akun Anda dan akses panduan penggunaan aplikasi.
+          </p>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+            <div>
+              <p className="text-base font-bold text-white">{currentUser.namaLengkap}</p>
+              <p className="text-xs text-slate-400 font-mono mt-0.5">@{currentUser.username}</p>
+            </div>
+            <span className="px-2.5 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              PETUGAS
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {onChangeOwnPassword && (
+              <button
+                type="button"
+                onClick={openChangePwModal}
+                className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Ganti Password Saya</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <BookOpen className="w-4 h-4 text-purple-400" />
+              <span>Panduan</span>
+            </button>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="bg-slate-800 hover:bg-rose-600/20 hover:border-rose-500/40 hover:text-rose-300 text-slate-200 border border-slate-700 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Logout</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {changePasswordModal}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -361,6 +656,16 @@ export const SettingView: React.FC<SettingViewProps> = ({
           </p>
         </div>
 
+        {currentUser && onChangeOwnPassword && (
+          <button
+            type="button"
+            onClick={openChangePwModal}
+            className="self-start sm:self-auto px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-300 border border-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>Ganti Password Saya</span>
+          </button>
+        )}
       </div>
 
       <nav className="grid grid-cols-3 gap-2 md:hidden" aria-label="Bagian pengaturan">
@@ -466,7 +771,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
           <div className="border-b border-slate-800 pb-3">
             <h3 className="font-semibold text-base text-white">Profil Usaha &amp; Tarif Air</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Perubahan tarif akan otomatis menghitung ulang tagihan periode berjalan.
+              Perubahan tarif hanya berlaku untuk pelanggan yang meternya belum dicatat; tagihan yang sudah dicatat tetap memakai tarif saat pencatatan.
             </p>
           </div>
 
@@ -580,9 +885,38 @@ export const SettingView: React.FC<SettingViewProps> = ({
               />
             </div>
 
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-medium text-slate-300">
+                  Alasan Perubahan Pengaturan *
+                </label>
+                <span className={`text-[10px] font-mono ${changeReason.trim().length >= 5 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {changeReason.trim().length}/5 min
+                </span>
+              </div>
+              <input
+                type="text"
+                value={changeReason}
+                onChange={(e) => {
+                  setChangeReason(e.target.value);
+                  if (settingsError) setSettingsError('');
+                }}
+                placeholder="Contoh: Penyesuaian tarif air hasil rapat RT..."
+                className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
+                required
+              />
+              {settingsError && (
+                <p className="text-[11px] text-rose-300 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>{settingsError}</span>
+                </p>
+              )}
+            </div>
+
             <button
               type="submit"
-              className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-xs cursor-pointer"
+              disabled={changeReason.trim().length < 5}
+              className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-xs cursor-pointer"
             >
               <Save className="w-4 h-4" />
               <span>Simpan Perubahan Setting</span>
@@ -666,7 +1000,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
                           setNewPassword(e.target.value);
                           if (userFeedback) setUserFeedback(null);
                         }}
-                        placeholder="Minimal 4 karakter"
+                        minLength={MIN_PASSWORD_LENGTH}
+                        placeholder={`Minimal ${MIN_PASSWORD_LENGTH} karakter`}
                         className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-3.5 pr-9 py-2 text-xs text-white placeholder-slate-500 outline-none"
                         required
                       />
@@ -813,9 +1148,20 @@ export const SettingView: React.FC<SettingViewProps> = ({
                               </td>
                               <td className="py-2 px-3 text-right whitespace-nowrap">
                                 {isSelf ? (
-                                  <span className="text-[11px] text-slate-500 italic">
-                                    Akun Anda
-                                  </span>
+                                  onChangeOwnPassword ? (
+                                    <button
+                                      type="button"
+                                      onClick={openChangePwModal}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold transition-colors cursor-pointer"
+                                    >
+                                      <KeyRound className="w-3 h-3" />
+                                      <span>Ganti Password</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-500 italic">
+                                      Akun Anda
+                                    </span>
+                                  )
                                 ) : (
                                   <div className="inline-flex items-center justify-end gap-1.5">
                                     {onUpdateUser && (
@@ -1143,7 +1489,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Minimal 4 karakter jika ingin mengganti password.
+                  Minimal {MIN_PASSWORD_LENGTH} karakter dan berbeda dari username jika ingin mengganti password.
                 </p>
               </div>
 
@@ -1261,6 +1607,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
           </div>
         </div>
       )}
+      {changePasswordModal}
     </div>
   );
 };

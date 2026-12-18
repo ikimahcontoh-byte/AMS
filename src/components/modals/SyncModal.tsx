@@ -39,6 +39,8 @@ interface SyncModalProps {
   onDownloadSheet: () => void;
   authToken?: string;
   userRole?: UserRole;
+  isBackendOutdated?: boolean;
+  onApiVersionDetected?: (apiVersion: unknown) => void;
 }
 
 export const SyncModal: React.FC<SyncModalProps> = ({
@@ -53,7 +55,9 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onApplySyncedData,
   onDownloadSheet,
   authToken = '',
-  userRole = 'admin'
+  userRole = 'admin',
+  isBackendOutdated = false,
+  onApiVersionDetected
 }) => {
   const [urlInput, setUrlInput] = useState(syncConfig.webAppUrl || '');
   const [activeMode, setActiveMode] = useState<'sync' | 'guide'>('sync');
@@ -69,11 +73,15 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     message: ''
   });
   const [copiedScript, setCopiedScript] = useState<'code' | 'api' | null>(null);
+  const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
+  const [confirmPhrase, setConfirmPhrase] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setUrlInput(syncConfig.webAppUrl || '');
       setSyncStatus({ type: 'idle', title: '', message: '' });
+      setPushMode('append-missing');
+      setConfirmPhrase('');
     }
   }, [isOpen, syncConfig.webAppUrl]);
 
@@ -138,18 +146,19 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     });
 
     try {
-      if (authToken) {
+      if (authToken && !isBackendOutdated && targetUrl === (syncConfig.webAppUrl || '').trim()) {
         await flushOfflineActions(targetUrl, authToken);
       }
 
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      const tokenParam = authToken ? `&token=${encodeURIComponent(authToken)}` : '';
-      const endpoint = `${targetUrl}${sep}action=getAllData${tokenParam}&_t=${Date.now()}`;
-      const response = await fetch(endpoint, {
-        method: 'GET',
+      const response = await fetch(targetUrl, {
+        method: 'POST',
         headers: {
-          'Accept': 'application/json'
-        }
+          'Content-Type': 'text/plain;charset=utf-8'
+        },
+        body: JSON.stringify({
+          action: 'getAllData',
+          token: authToken
+        })
       });
 
       if (!response.ok) {
@@ -158,7 +167,13 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
       const data = await response.json();
 
+      if (data && data.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        throw new Error(data.message || 'Sesi login telah berakhir. Silakan login kembali.');
+      }
+
       if (data && data.status === 'success') {
+        onApiVersionDetected?.(data.apiVersion);
         const pulledCustomers = data.customers || [];
         const pulledMeters = data.meterRecords || [];
         const pulledTransactions = (data.transactions || []).map((t: PaymentTransaction) => ({
@@ -214,6 +229,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   };
   // 2. Kirim Data ke Google Sheets (Push / Upload)
   const handlePushToSheets = async () => {
+    if (isBackendOutdated) {
+      setSyncStatus({
+        type: 'error',
+        title: 'Versi Backend Kedaluwarsa',
+        message: 'Backend Apps Script perlu diperbarui ke versi terbaru sebelum mengirim data ke Google Spreadsheet.'
+      });
+      return;
+    }
     if (userRole !== 'admin') {
       setSyncStatus({
         type: 'error',
@@ -236,6 +259,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         type: 'warning',
         title: 'URL Tidak Valid',
         message: 'URL Web App harus diawali dengan https:// atau http://'
+      });
+      return;
+    }
+    if (pushMode === 'replace-master' && confirmPhrase.trim() !== 'GANTI DATA MASTER') {
+      setSyncStatus({
+        type: 'warning',
+        title: 'Konfirmasi Diperlukan',
+        message: 'Untuk mengganti data master, ketik frasa persis GANTI DATA MASTER terlebih dahulu.'
       });
       return;
     }
@@ -300,6 +331,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     const payload = {
       action: 'syncAllData',
       token: authToken,
+      mode: pushMode,
+      ...(pushMode === 'replace-master' ? { confirmPhrase: confirmPhrase.trim() } : {}),
       customers: normalizedCustomers,
       meterRecords: normalizedMeterRecords,
       transactions: normalizedTransactions,
@@ -338,9 +371,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         status: 'connected'
       });
 
+      setConfirmPhrase('');
       setSyncStatus({
         type: 'success',
-        title: '✅ Kirim Data Berhasil!',
+        title: 'Kirim Data Berhasil!',
         message: resData?.message || `Seluruh data (${customers.length} pelanggan, ${transactions.length} transaksi) berhasil dikirimkan ke Google Spreadsheet Anda!`
       });
     } catch (err: any) {
@@ -501,22 +535,100 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
                 {/* 2. Kirim Data (Push) */}
                 <div className="bg-gradient-to-b from-emerald-950/40 to-slate-900 border border-emerald-800/40 hover:border-emerald-500/60 rounded-xl p-4 flex flex-col justify-between space-y-3 transition-colors">
-                  <div>
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center mb-2">
+                  <div className="space-y-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
                       <ArrowUpFromLine className="w-4 h-4" />
                     </div>
-                    <h4 className="font-bold text-sm text-emerald-200">Kirim ke Spreadsheet</h4>
-                    <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                      Mengirimkan seluruh data aktif ({customers.length} pelanggan, {activePeriodTransactions.length} kas {displayPeriode}) dari web app ini ke Google Sheets Anda.
-                    </p>
+                    <div>
+                      <h4 className="font-bold text-sm text-emerald-200">Kirim ke Spreadsheet</h4>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                        Kirim data aktif ({customers.length} pelanggan, {activePeriodTransactions.length} kas {displayPeriode}) ke Google Sheets. Backup Drive otomatis dibuat sebelum proses berjalan.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <label className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer text-[11px] transition-colors ${
+                        pushMode === 'append-missing'
+                          ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-100'
+                          : 'bg-slate-950/60 border-slate-700/70 text-slate-300 hover:border-slate-600'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="syncPushMode"
+                          value="append-missing"
+                          checked={pushMode === 'append-missing'}
+                          onChange={() => {
+                            setPushMode('append-missing');
+                            setConfirmPhrase('');
+                          }}
+                          className="mt-0.5 accent-emerald-500"
+                        />
+                        <span>
+                          <strong className="block font-semibold">Tambah Data Baru Saja (Aman)</strong>
+                          <span className="text-[10px] text-slate-400">Hanya menambah data yang belum ada di Spreadsheet.</span>
+                        </span>
+                      </label>
+
+                      <label className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer text-[11px] transition-colors ${
+                        pushMode === 'replace-master'
+                          ? 'bg-amber-500/15 border-amber-500/50 text-amber-100'
+                          : 'bg-slate-950/60 border-slate-700/70 text-slate-300 hover:border-slate-600'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="syncPushMode"
+                          value="replace-master"
+                          checked={pushMode === 'replace-master'}
+                          onChange={() => setPushMode('replace-master')}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <span>
+                          <strong className="block font-semibold">Ganti Data Master (Pelanggan &amp; Meter)</strong>
+                          <span className="text-[10px] text-slate-400">Menimpa DATA PELANGGAN &amp; INPUT METER saja.</span>
+                        </span>
+                      </label>
+                    </div>
+
+                    {pushMode === 'replace-master' && (
+                      <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-500/50 space-y-1.5 text-[10px] text-amber-200">
+                        <p className="leading-snug">
+                          <strong>Perhatian:</strong> Sheet <span className="font-mono">RIWAYAT PEMBAYARAN</span> &amp;{' '}
+                          <span className="font-mono">PEMBAYARAN</span> <strong>tidak akan pernah ditimpa</strong>. Ketik{' '}
+                          <strong className="font-mono text-white">GANTI DATA MASTER</strong> untuk melanjutkan:
+                        </p>
+                        <input
+                          type="text"
+                          value={confirmPhrase}
+                          onChange={(e) => setConfirmPhrase(e.target.value)}
+                          placeholder="GANTI DATA MASTER"
+                          className="w-full bg-slate-950 border border-amber-500/50 focus:border-amber-400 rounded-md px-2.5 py-1.5 text-[11px] font-mono text-white outline-none"
+                        />
+                      </div>
+                    )}
                   </div>
                   <button
                     onClick={handlePushToSheets}
-                    disabled={isLoading}
-                    className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md shadow-emerald-900/40 transition-all active:scale-95"
+                    disabled={
+                      isLoading ||
+                      isBackendOutdated ||
+                      (pushMode === 'replace-master' && confirmPhrase.trim() !== 'GANTI DATA MASTER')
+                    }
+                    className={`w-full disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
+                      pushMode === 'replace-master'
+                        ? 'bg-amber-600 hover:bg-amber-500 shadow-amber-900/40'
+                        : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-900/40'
+                    }`}
                   >
                     <ArrowUpFromLine className="w-4 h-4" />
-                    <span>{isLoading ? 'Mengirim...' : 'Kirim Data Sekarang'}</span>
+                    <span>
+                      {isLoading
+                        ? 'Mengirim...'
+                        : isBackendOutdated
+                        ? 'Perbarui Backend Dulu'
+                        : pushMode === 'replace-master'
+                        ? 'Ganti Data Master'
+                        : 'Kirim Data Sekarang'}
+                    </span>
                   </button>
                 </div>
               </div>

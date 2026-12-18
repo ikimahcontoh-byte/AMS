@@ -25,11 +25,16 @@ const CashReconciliationModal = React.lazy(() => import('./components/modals/Cas
 const SyncModal = React.lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification, ToastItem, ToastType } from './components/modals/ToastNotification';
-import { createSnapshotFromState, filterTransactionsByPeriod } from './utils/periodReports';
-import { formatPeriode, formatTanggal, formatRupiah, formatNumber } from './utils/formatters';
-import { hashPasswordSha256, normalizeUserRole } from './utils/auth';
-import { sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions } from './utils/offlineSync';
-import { CheckCircle2 } from 'lucide-react';
+import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
+import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from './utils/formatters';
+import { hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
+import {
+  sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
+  hasInflightActions, clearOfflineDeadLetters,
+  REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection
+} from './utils/offlineSync';
+import { clearPrivatePhotoCache } from './utils/photoLoader';
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 
 const STORAGE_KEY_SETTINGS = 'air_system_settings_v5';
 const STORAGE_KEY_CUSTOMERS = 'air_system_customers_v6';
@@ -245,9 +250,47 @@ export default function App() {
   };
 
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [backendApiVersion, setBackendApiVersion] = useState<number | null>(null);
+  const [isCheckingApiVersion, setIsCheckingApiVersion] = useState(false);
+  const backendApiVersionRef = useRef<number | null>(null);
+  const serverDataVersionRef = useRef<number | null>(null);
+  const pendingVersionPullRef = useRef<boolean>(false);
   const lastPullTimestampRef = useRef<number>(0);
   const applySyncedDataRef = useRef(handleApplySyncedData);
   applySyncedDataRef.current = handleApplySyncedData;
+
+  const isBackendOutdated = Boolean((syncConfig.webAppUrl || '').trim()) &&
+    backendApiVersion !== null &&
+    backendApiVersion < REQUIRED_API_VERSION;
+
+  const updateBackendApiVersion = useCallback((rawVersion: unknown): number => {
+    const parsed = parseApiVersion(rawVersion);
+    backendApiVersionRef.current = parsed;
+    setBackendApiVersion(parsed);
+    setWritesBlockedByApiVersion(parsed < REQUIRED_API_VERSION);
+    return parsed;
+  }, []);
+
+  const checkBackendVersion = useCallback(async (targetUrl: string): Promise<number | null> => {
+    const cleanUrl = (targetUrl || '').trim();
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return null;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+    setIsCheckingApiVersion(true);
+    try {
+      const sep = cleanUrl.includes('?') ? '&' : '?';
+      const res = await fetch(`${cleanUrl}${sep}action=ping&_t=${Date.now()}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && data.status === 'success') {
+        return updateBackendApiVersion(data.apiVersion);
+      }
+    } catch {
+      // Pertahankan status terakhir saat jaringan tidak tersedia
+    } finally {
+      setIsCheckingApiVersion(false);
+    }
+    return null;
+  }, [updateBackendApiVersion]);
 
   const pullLatestDataFromCloud = useCallback(async (options?: { force?: boolean; silent?: boolean }) => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
@@ -261,15 +304,28 @@ export default function App() {
 
     setIsAutoSyncing(true);
     try {
-      const flushedCount = await flushOfflineActions(activeUrl, activeToken);
-      if (flushedCount > 0) {
-        showToast(`${flushedCount} data offline berhasil disinkronkan ke Google Sheets.`, 'success', 'Sinkronisasi Otomatis');
+      let detectedVersion = backendApiVersionRef.current;
+      if (detectedVersion === null || detectedVersion < REQUIRED_API_VERSION || options?.force) {
+        detectedVersion = await checkBackendVersion(activeUrl);
       }
 
-      if (hasPendingOfflineActions()) return;
+      if (detectedVersion === null || detectedVersion >= REQUIRED_API_VERSION) {
+        const flushedCount = await flushOfflineActions(activeUrl, activeToken);
+        if (flushedCount > 0) {
+          showToast(`${flushedCount} data offline berhasil disinkronkan ke Google Sheets.`, 'success', 'Sinkronisasi Otomatis');
+        }
+      }
 
-      const sep = activeUrl.includes('?') ? '&' : '?';
-      const res = await fetch(`${activeUrl}${sep}action=getAllData&token=${encodeURIComponent(activeToken)}&_t=${Date.now()}`);
+      if (hasPendingOfflineActions() || hasInflightActions()) return;
+
+      const res = await fetch(activeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'getAllData', token: activeToken })
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const d = await res.json();
 
       if (d && d.authRequired) {
@@ -277,9 +333,17 @@ export default function App() {
         return;
       }
 
-      if (hasPendingOfflineActions()) return;
+      if (d && d.status === 'success') {
+        updateBackendApiVersion(d.apiVersion);
+      }
+
+      if (hasPendingOfflineActions() || hasInflightActions()) return;
 
       if (d && d.status === 'success') {
+        if (typeof d.dataVersion === 'number' && Number.isFinite(d.dataVersion)) {
+          serverDataVersionRef.current = d.dataVersion;
+        }
+        pendingVersionPullRef.current = false;
         applySyncedDataRef.current({
           customers: Array.isArray(d.customers) ? d.customers : [],
           meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
@@ -297,7 +361,7 @@ export default function App() {
     } finally {
       setIsAutoSyncing(false);
     }
-  }, [syncConfig.webAppUrl, currentUser?.token, showToast]);
+  }, [syncConfig.webAppUrl, currentUser?.token, showToast, checkBackendVersion, updateBackendApiVersion]);
   const handleUpdateTarif = (newTarif: number) => {
     setSettings(prev => ({ ...prev, tarifDefault: newTarif }));
     setMeterRecords(prev => prev.map(m => {
@@ -312,6 +376,17 @@ export default function App() {
   const isAdmin = currentUser?.role === 'admin';
   const requireAdminAction = (actionLabel = 'tindakan ini'): boolean => {
     if (!isAdmin) { showToast(`Akses ditolak. Hanya Admin yang dapat menjalankan ${actionLabel}.`, 'error', 'Hak Akses Terbatas'); return false; }
+    return true;
+  };
+  const requireWritableBackend = (actionLabel = 'menyimpan perubahan'): boolean => {
+    if (isBackendOutdated) {
+      showToast(
+        `Backend Apps Script perlu diperbarui ke versi terbaru (v${REQUIRED_API_VERSION}) sebelum ${actionLabel}.`,
+        'error',
+        'Versi Backend Kedaluwarsa'
+      );
+      return false;
+    }
     return true;
   };
 
@@ -334,11 +409,19 @@ export default function App() {
 
     if (cleanUser.token && syncConfig.webAppUrl && cleanUser.role === 'admin') {
       const activeToken = cleanUser.token;
+      const activeUrl = syncConfig.webAppUrl.trim();
       setTimeout(() => {
-        const sep = syncConfig.webAppUrl.includes('?') ? '&' : '?';
-        fetch(`${syncConfig.webAppUrl}${sep}action=getUsers&token=${encodeURIComponent(activeToken)}`)
+        fetch(activeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'getUsers', token: activeToken })
+        })
           .then(r => r.json())
           .then(d => {
+            if (d && d.authRequired) {
+              window.dispatchEvent(new Event('auth-expired'));
+              return;
+            }
             if (d && d.success && Array.isArray(d.users)) {
               setUsers(prev => d.users.map((remoteUser: any, idx: number) => {
                 const matchLocal = prev.find(u => u.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
@@ -360,11 +443,53 @@ export default function App() {
 
   useEffect(() => {
     setOfflineContext({ username: currentUser?.username, periode: settings.periodeAktif });
-  }, [currentUser?.username, settings.periodeAktif]);
+    if (!currentUser?.token) clearPrivatePhotoCache();
+  }, [currentUser?.username, currentUser?.token, settings.periodeAktif]);
+
+  const requestConfirmRef = useRef(requestConfirm);
+  requestConfirmRef.current = requestConfirm;
+  const pullLatestDataRef = useRef(pullLatestDataFromCloud);
+  pullLatestDataRef.current = pullLatestDataFromCloud;
+  const syncConfigRef = useRef(syncConfig);
+  syncConfigRef.current = syncConfig;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+
+  useEffect(() => {
+    const cleanUrl = (syncConfig.webAppUrl || '').trim();
+    backendApiVersionRef.current = null;
+    setBackendApiVersion(null);
+    setWritesBlockedByApiVersion(false);
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return;
+    void checkBackendVersion(cleanUrl);
+  }, [syncConfig.webAppUrl, checkBackendVersion]);
 
   useEffect(() => {
     const handleRejected = (e: Event) => {
-      const detail = (e as CustomEvent<{ action?: string; message?: string }>).detail;
+      const detail = (e as CustomEvent<OfflineRejection>).detail;
+      if (
+        detail?.code === 'LONJAKAN' &&
+        detail.payload &&
+        detail.payload.konfirmasiLonjakan !== true &&
+        (detail.action === 'saveMeter' || detail.action === 'reviseMeter')
+      ) {
+        requestConfirmRef.current(
+          'Konfirmasi Lonjakan Pemakaian',
+          `${detail.message || 'Pemakaian melebihi batas wajar.'}\n\nJika angka meter sudah dipastikan benar, klik konfirmasi untuk mengirim ulang ke server.`,
+          () => {
+            void sendOrQueueAction(syncConfigRef.current.webAppUrl, currentUserRef.current?.token, {
+              ...detail.payload,
+              konfirmasiLonjakan: true
+            });
+          },
+          'Ya, Konfirmasi & Kirim',
+          true
+        );
+        return;
+      }
+      if (detail?.code === 'OVERPAYMENT' || detail?.code === 'DELETE_PROTECTED') {
+        void pullLatestDataRef.current({ force: true, silent: true });
+      }
       showToast(
         `${detail?.message || 'Aksi ditolak server.'} Tarik data terbaru lewat menu Sinkronisasi agar tampilan sama dengan Google Sheets.`,
         'error',
@@ -388,35 +513,128 @@ export default function App() {
   }, [showToast]);
 
   useEffect(() => {
-    if (!currentUser?.token || !syncConfig.webAppUrl) return;
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const activeToken = currentUser?.token || '';
+    if (!activeToken || !activeUrl || !/^https?:\/\//i.test(activeUrl)) return;
 
-    void pullLatestDataFromCloud({ force: true, silent: true });
+    const BASE_POLL_MS = 30_000;
+    const MAX_BACKOFF_MS = 300_000;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let consecutiveErrors = 0;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      clearTimer();
+      if (cancelled || document.visibilityState !== 'visible') return;
+      timerId = window.setTimeout(() => {
+        void runVersionCheck();
+      }, delayMs);
+    };
+
+    const runVersionCheck = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      if (hasPendingOfflineActions() || hasInflightActions()) {
+        pendingVersionPullRef.current = true;
+        scheduleNext(BASE_POLL_MS);
+        return;
+      }
+
+      try {
+        const res = await fetch(activeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'getVersion', token: activeToken })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+
+        if (cancelled) return;
+        if (d && d.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return;
+        }
+        if (!d || d.status !== 'success') {
+          throw new Error((d && d.message) || 'Invalid version response');
+        }
+
+        consecutiveErrors = 0;
+        if (d.apiVersion !== undefined) {
+          updateBackendApiVersion(d.apiVersion);
+        }
+
+        const remoteVersion =
+          typeof d.dataVersion === 'number' && Number.isFinite(d.dataVersion)
+            ? d.dataVersion
+            : null;
+        const versionChanged =
+          serverDataVersionRef.current === null ||
+          (remoteVersion !== null && remoteVersion !== serverDataVersionRef.current);
+
+        if (versionChanged || pendingVersionPullRef.current) {
+          if (!hasPendingOfflineActions() && !hasInflightActions()) {
+            pendingVersionPullRef.current = false;
+            await pullLatestDataRef.current({ force: true, silent: true });
+          } else {
+            pendingVersionPullRef.current = true;
+          }
+        }
+
+        scheduleNext(BASE_POLL_MS);
+      } catch {
+        if (cancelled) return;
+        consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
+        const backoffMs = Math.min(MAX_BACKOFF_MS, BASE_POLL_MS * Math.pow(2, consecutiveErrors));
+        scheduleNext(backoffMs);
+      }
+    };
+
+    void pullLatestDataRef.current({ force: true, silent: true }).finally(() => {
+      scheduleNext(BASE_POLL_MS);
+    });
 
     const handleOnline = () => {
-      void pullLatestDataFromCloud({ force: true, silent: true });
+      consecutiveErrors = 0;
+      clearTimer();
+      void pullLatestDataRef.current({ force: true, silent: true }).finally(() => {
+        scheduleNext(BASE_POLL_MS);
+      });
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void pullLatestDataFromCloud({ silent: true });
+        consecutiveErrors = 0;
+        clearTimer();
+        if (hasPendingOfflineActions()) {
+          void pullLatestDataRef.current({ force: true, silent: true }).finally(() => {
+            scheduleNext(BASE_POLL_MS);
+          });
+        } else {
+          void runVersionCheck();
+        }
+      } else {
+        clearTimer();
       }
     };
 
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void pullLatestDataFromCloud({ silent: true });
-      }
-    }, 30000);
-
     return () => {
+      cancelled = true;
+      clearTimer();
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.clearInterval(intervalId);
     };
-  }, [currentUser?.token, syncConfig.webAppUrl, pullLatestDataFromCloud]);
+  }, [currentUser?.token, syncConfig.webAppUrl, updateBackendApiVersion]);
 
   const handleLogout = useCallback(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
@@ -424,14 +642,44 @@ export default function App() {
     if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
       void fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token: activeToken }) }).catch(() => {});
     }
-    try { localStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
+    try {
+      [
+        STORAGE_KEY_CURRENT_USER,
+        STORAGE_KEY_USERS,
+        STORAGE_KEY_CUSTOMERS,
+        STORAGE_KEY_METERS,
+        STORAGE_KEY_TRANSACTIONS,
+        STORAGE_KEY_PERIOD_REPORTS,
+        STORAGE_KEY_CHECKPOINT,
+        STORAGE_KEY_SETTINGS,
+        'air_system_customers_v5',
+        'air_system_meters_v5',
+        'air_system_transactions_v5',
+        'air_system_period_reports_v5',
+        'air_system_checkpoint_v5'
+      ].forEach(key => localStorage.removeItem(key));
+    } catch {}
+    clearOfflineDeadLetters();
+    clearPrivatePhotoCache();
+    serverDataVersionRef.current = null;
+    pendingVersionPullRef.current = false;
+    lastPullTimestampRef.current = 0;
     setCurrentUser(null);
+    setUsers([]);
+    setCustomers(INITIAL_CUSTOMERS);
+    setMeterRecords(INITIAL_METER_RECORDS);
+    setTransactions(INITIAL_TRANSACTIONS);
+    setPeriodReports(INITIAL_PERIOD_REPORTS);
+    setCheckpoint(null);
+    setSettings(INITIAL_SETTINGS);
+    setTargetCustomerId('');
     setIsReceiptModalOpen(false); setIsRolloverModalOpen(false); setIsGuideModalOpen(false); setIsReconciliationModalOpen(false); setIsSyncModalOpen(false);
     setActiveTab('dashboard');
   }, [syncConfig.webAppUrl, currentUser?.token]);
 
   useEffect(() => {
     const handleAuthExpired = () => {
+      if (!currentUserRef.current) return;
       showToast('Sesi login Anda telah berakhir. Silakan login kembali.', 'warning', 'Sesi Habis');
       handleLogout();
     };
@@ -443,10 +691,17 @@ export default function App() {
     if (currentUser?.role !== 'admin' || !currentUser?.token || !syncConfig.webAppUrl) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
-    const sep = syncConfig.webAppUrl.includes('?') ? '&' : '?';
-    fetch(`${syncConfig.webAppUrl}${sep}action=getUsers&token=${encodeURIComponent(currentUser.token)}&_t=${Date.now()}`)
+    fetch(syncConfig.webAppUrl.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'getUsers', token: currentUser.token })
+    })
       .then(r => r.json())
       .then(d => {
+        if (d && d.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return;
+        }
         if (d && d.success && Array.isArray(d.users)) {
           setUsers(prev => d.users.map((remoteUser: any, idx: number) => {
             const matchLocal = prev.find(lu => lu.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
@@ -486,11 +741,13 @@ export default function App() {
 
   const handleAddUser = async (payload: { username: string; password: string; namaLengkap: string; role: UserRole; }): Promise<{ success: boolean; message: string }> => {
     if (!isAdmin) return { success: false, message: 'Hanya Admin.' };
+    if (!requireWritableBackend('menambah pengguna')) return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
     const cleanUsername = payload.username.trim();
     const cleanNama = payload.namaLengkap.trim();
     const cleanRole = normalizeUserRole(payload.role);
     if (!cleanUsername || !payload.password || !cleanNama) return { success: false, message: 'Semua kolom wajib diisi.' };
-    if (payload.password.length < 4) return { success: false, message: 'Password min 4 karakter.' };
+    const pwCheck = validateNewPassword(payload.password, cleanUsername);
+    if (!pwCheck.ok) return { success: false, message: pwCheck.message };
     if (users.some(u => u.username.toLowerCase() === cleanUsername.toLowerCase())) return { success: false, message: 'Username sudah dipakai.' };
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
@@ -516,6 +773,7 @@ export default function App() {
 
   const handleUpdateUser = async (userId: string, newPassword: string, newRole: UserRole): Promise<{ success: boolean; message: string }> => {
     if (!isAdmin) return { success: false, message: 'Hanya Admin.' };
+    if (!requireWritableBackend('mengubah pengguna')) return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
     const targetUser = users.find(u => u.id === userId);
     if (!targetUser) return { success: false, message: 'User tidak ditemukan.' };
     if (currentUser && (targetUser.id === currentUser.id || targetUser.username.toLowerCase() === currentUser.username.toLowerCase())) return { success: false, message: 'Tidak bisa ubah akun yang sedang login.' };
@@ -523,7 +781,10 @@ export default function App() {
     const cleanRole = normalizeUserRole(newRole);
     const adminCount = users.filter(u => u.role === 'admin').length;
     if (targetUser.role === 'admin' && cleanRole !== 'admin' && adminCount <= 1) return { success: false, message: 'Harus ada minimal 1 admin.' };
-    if (newPassword && newPassword.length < 4) return { success: false, message: 'Password min 4 karakter.' };
+    if (newPassword) {
+      const pwCheck = validateNewPassword(newPassword, targetUser.username);
+      if (!pwCheck.ok) return { success: false, message: pwCheck.message };
+    }
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
@@ -542,6 +803,7 @@ export default function App() {
 
   const handleDeleteUser = async (userId: string): Promise<{ success: boolean; message: string }> => {
     if (!isAdmin) return { success: false, message: 'Hanya Admin.' };
+    if (!requireWritableBackend('menghapus pengguna')) return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
     if (deletingUserIds.has(userId)) return { success: false, message: 'Sedang memproses penghapusan...' };
 
     const targetUser = users.find(u => u.id === userId);
@@ -589,6 +851,7 @@ export default function App() {
 
   const handleForceLogoutUser = async (userId: string): Promise<{ success: boolean; message: string }> => {
     if (!isAdmin) return { success: false, message: 'Hanya Admin.' };
+    if (!requireWritableBackend('memaksa keluar pengguna')) return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
     const targetUser = users.find(u => u.id === userId);
     if (!targetUser) return { success: false, message: 'User tidak ditemukan.' };
     if (currentUser && (targetUser.id === currentUser.id || targetUser.username.toLowerCase() === currentUser.username.toLowerCase())) {
@@ -624,8 +887,80 @@ export default function App() {
       return { success: false, message: `Gagal koneksi: ${err?.message}` };
     }
   };
-  const handleUpdateSettings = (newSettings: SystemSettings) => {
+
+  const handleChangeOwnPassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; message: string }> => {
+    if (!currentUser) return { success: false, message: 'Silakan login terlebih dahulu.' };
+    if (!currentPassword || !newPassword) return { success: false, message: 'Password saat ini dan password baru wajib diisi.' };
+    const pwCheck = validateNewPassword(newPassword, currentUser.username);
+    if (!pwCheck.ok) return { success: false, message: pwCheck.message };
+    if (newPassword === currentPassword) return { success: false, message: 'Password baru harus berbeda dari password saat ini.' };
+
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const activeToken = currentUser.token || '';
+    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+
+    if (hasRemote) {
+      if (!requireWritableBackend('mengganti password')) {
+        return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
+      }
+      if (!activeToken || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        return { success: false, message: 'Ganti password memerlukan koneksi online dan sesi aktif ke server.' };
+      }
+      try {
+        const res = await fetch(activeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'changeOwnPassword',
+            token: activeToken,
+            currentPassword,
+            newPassword
+          })
+        });
+        const resData = await res.json();
+        if (resData && resData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
+        }
+        if (!resData || resData.success === false) {
+          return { success: false, message: (resData && resData.message) || 'Gagal mengganti password.' };
+        }
+        if (typeof resData.token === 'string' && resData.token) {
+          setCurrentUser(prev => (prev ? { ...prev, token: resData.token } : prev));
+        }
+      } catch (err: any) {
+        return { success: false, message: `Gagal koneksi: ${err?.message || 'periksa internet Anda.'}` };
+      }
+    } else {
+      const localTarget = users.find(
+        u => u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
+      );
+      if (!localTarget) return { success: false, message: 'Akun pengguna tidak ditemukan.' };
+      const isMatch = await verifyLocalUserPassword(currentPassword, localTarget);
+      if (!isMatch) return { success: false, message: 'Password saat ini salah.' };
+    }
+
+    const updatedHash = await hashPasswordSha256(newPassword);
+    setUsers(prev =>
+      prev.map(u =>
+        u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
+          ? { ...u, passwordHash: updatedHash }
+          : u
+      )
+    );
+    return { success: true, message: 'Password berhasil diperbarui.' };
+  };
+  const handleUpdateSettings = (newSettings: SystemSettings, alasan: string) => {
     if (!requireAdminAction('perubahan pengaturan sistem')) return;
+    if (!requireWritableBackend('menyimpan pengaturan sistem')) return;
+    const cleanAlasan = String(alasan || '').trim();
+    if (cleanAlasan.length < 5) {
+      showToast('Alasan perubahan pengaturan wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
     const oldTarif = settings.tarifDefault;
     const normalizedSettings: SystemSettings = { ...newSettings, periodeAktif: formatPeriode(newSettings.periodeAktif) || newSettings.periodeAktif };
     setSettings(normalizedSettings);
@@ -633,14 +968,15 @@ export default function App() {
 
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'updateSettings',
-      settings: normalizedSettings
+      settings: normalizedSettings,
+      alasan: cleanAlasan
     });
     showCenterPopup('Pengaturan Disimpan', `Periode: ${normalizedSettings.periodeAktif}`);
   };
 
   useEffect(() => {
     if (currentUser && currentUser.role !== 'admin') {
-      if (activeTab === 'setting' || activeTab === 'apps_script' || activeTab === 'riwayat') setActiveTab('dashboard');
+      if (activeTab === 'apps_script' || activeTab === 'riwayat') setActiveTab('dashboard');
     }
   }, [currentUser, activeTab]);
 
@@ -656,14 +992,15 @@ export default function App() {
     } catch {}
   }, []);
 
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_USERS, JSON.stringify(users)); }, [users]);
   useEffect(() => {
     if (currentUser) localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify({ id: currentUser.id, username: currentUser.username, role: currentUser.role, namaLengkap: currentUser.namaLengkap, token: currentUser.token || '' }));
     else localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
   }, [currentUser]);
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings)); }, [settings]);
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers)); }, [customers]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_USERS, JSON.stringify(users)); }, [users, currentUser]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings)); }, [settings, currentUser]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers)); }, [customers, currentUser]);
   useEffect(() => {
+    if (!currentUser) return;
     try {
       localStorage.setItem(STORAGE_KEY_METERS, JSON.stringify(meterRecords));
     } catch {
@@ -673,14 +1010,19 @@ export default function App() {
         showToast('Memori browser penuh. Foto meter lama dibersihkan otomatis agar data tetap aman.', 'warning', 'Penyimpanan Penuh');
       } catch {}
     }
-  }, [meterRecords, showToast]);
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions)); }, [transactions]);
+  }, [meterRecords, showToast, currentUser]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions)); }, [transactions, currentUser]);
   useEffect(() => { localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig)); }, [syncConfig]);
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports)); }, [periodReports]);
-  useEffect(() => { if (checkpoint) localStorage.setItem(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint)); }, [checkpoint]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports)); }, [periodReports, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (checkpoint) localStorage.setItem(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
+    else localStorage.removeItem(STORAGE_KEY_CHECKPOINT);
+  }, [checkpoint, currentUser]);
 
   const handleAddCustomer = (newCustomer: Customer) => {
     if (!requireAdminAction('penambahan pelanggan')) return;
+    if (!requireWritableBackend('menambah pelanggan')) return;
     setCustomers(prev => [...prev, newCustomer]);
     const newMeterRecord: MeterRecord = {
       id: newCustomer.id, nama: newCustomer.nama, meterLalu: newCustomer.meterAwal, meterKini: newCustomer.meterAwal, pemakaian: 0,
@@ -700,8 +1042,14 @@ export default function App() {
     showCenterPopup('Pelanggan Ditambahkan', `${newCustomer.id} - ${newCustomer.nama}`);
   };
 
-  const handleBulkAddCustomers = (newCustomers: Customer[], replaceAll = false) => {
+  const handleBulkAddCustomers = (newCustomers: Customer[], replaceAll = false, confirmPhrase = '') => {
     if (!requireAdminAction('impor pelanggan massal')) return;
+    if (!requireWritableBackend('mengimpor pelanggan massal')) return;
+    const cleanConfirmPhrase = String(confirmPhrase || '').trim();
+    if (replaceAll && cleanConfirmPhrase !== 'GANTI DATA MASTER') {
+      showToast('Ketik frasa persis GANTI DATA MASTER untuk menggantikan seluruh data pelanggan.', 'error', 'Konfirmasi Diperlukan');
+      return;
+    }
     const todayFormatted = formatTanggal(new Date());
     const existingCustomerIds = new Set(
       replaceAll ? [] : customers.map(c => String(c.id || '').trim().toUpperCase()).filter(Boolean)
@@ -759,6 +1107,8 @@ export default function App() {
     if (replaceAll) {
       sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
         action: 'syncAllData',
+        mode: 'replace-master',
+        confirmPhrase: cleanConfirmPhrase,
         customers: nextCustomers,
         meterRecords: nextMeters,
         transactions,
@@ -780,8 +1130,14 @@ export default function App() {
     showCenterPopup('Impor Pelanggan Berhasil', `${uniqueIncoming.length} pelanggan berhasil diproses${skipNote}`);
   };
 
-  const handleUpdateCustomer = (updated: Customer) => {
+  const handleUpdateCustomer = (updated: Customer, alasan: string) => {
     if (!requireAdminAction('perubahan data pelanggan')) return;
+    if (!requireWritableBackend('mengubah data pelanggan')) return;
+    const cleanAlasan = String(alasan || '').trim();
+    if (cleanAlasan.length < 5) {
+      showToast('Alasan perubahan data pelanggan wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
     const cleanTunggakan = Math.max(0, Number(updated.tunggakan) || 0);
     const normalizedCustomer: Customer = { ...updated, tunggakan: cleanTunggakan, status: cleanTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
     setCustomers(prev => prev.map(c => c.id === updated.id ? normalizedCustomer : c));
@@ -796,21 +1152,40 @@ export default function App() {
     }));
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'updateCustomer', id: normalizedCustomer.id, nama: normalizedCustomer.nama,
-      meterAwal: normalizedCustomer.meterAwal, tunggakan: normalizedCustomer.tunggakan, status: normalizedCustomer.status
+      meterAwal: normalizedCustomer.meterAwal, tunggakan: normalizedCustomer.tunggakan, status: normalizedCustomer.status,
+      alasan: cleanAlasan
     });
     showCenterPopup('Pelanggan Diperbarui', `${normalizedCustomer.id} - ${normalizedCustomer.nama}`);
   };
 
-  const handleDeleteCustomer = (id: string) => {
+  const handleDeleteCustomer = (id: string, options?: { force?: boolean; alasan?: string }) => {
     if (!requireAdminAction('penghapusan pelanggan')) return;
+    if (!requireWritableBackend('menghapus pelanggan')) return;
     const target = customers.find(c => c.id === id);
+    const targetUpper = id.trim().toUpperCase();
+    const activePeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
+    const hasDebt = Boolean(target && (Number(target.tunggakan) || 0) > 0);
+    const hasRecordedMeter = meterRecords.some(m => m.id.trim().toUpperCase() === targetUpper && m.isRecorded);
+    const hasActiveTx = filterTransactionsByPeriod(transactions, activePeriod).some(
+      t => t.idPelanggan.trim().toUpperCase() === targetUpper && !t.isCancelled && !isRevisionLogMethod(t.metode)
+    );
+    const cleanAlasan = String(options?.alasan || '').trim();
+    const isForce = options?.force === true;
+    if ((hasDebt || hasRecordedMeter || hasActiveTx) && (!isForce || cleanAlasan.length < 15)) {
+      showToast('Pelanggan masih memiliki tunggakan, meter tercatat, atau transaksi aktif bulan ini. Gunakan hapus paksa dengan alasan minimal 15 karakter.', 'error', 'Penghapusan Diblokir');
+      return;
+    }
     setCustomers(prev => prev.filter(c => c.id !== id));
     setMeterRecords(prev => prev.filter(m => m.id !== id));
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'deleteCustomer', id });
+    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      action: 'deleteCustomer',
+      id,
+      ...(isForce ? { force: true, alasan: cleanAlasan } : {})
+    });
     showCenterPopup('Pelanggan Dihapus', target ? `${target.id} - ${target.nama}` : id);
   };
 
-  const executeSaveMeter = (id: string, meterKini: number, fotoMeter?: string) => {
+  const executeSaveMeter = (id: string, meterKini: number, fotoMeter?: string, konfirmasiLonjakan = false) => {
     const cust = customers.find(c => c.id === id);
     if (!cust) return;
     const meterLalu = cust.meterAwal;
@@ -841,7 +1216,8 @@ export default function App() {
       meterKini,
       periode: settings.periodeAktif,
       petugas: currentUser?.namaLengkap || 'Petugas Web',
-      fotoMeter
+      fotoMeter,
+      konfirmasiLonjakan
     });
 
     showCenterPopup(
@@ -851,6 +1227,7 @@ export default function App() {
   };
 
   const handleSaveMeter = (id: string, meterKini: number, fotoMeter?: string) => {
+    if (!requireWritableBackend('mencatat angka meter')) return;
     const cust = customers.find(c => c.id === id);
     if (!cust) return;
     const meterLalu = cust.meterAwal;
@@ -858,13 +1235,15 @@ export default function App() {
     const existing = meterRecords.find(m => m.id === id);
     const tunggakanLalu = existing ? existing.tunggakanLalu : cust.tunggakan;
     const totalTagihan = pemakaian * settings.tarifDefault + tunggakanLalu;
+    const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
+    const isSpike = pemakaian > batasLonjakan;
 
     requestConfirm(
-      'Konfirmasi Catat Meter',
-      `Simpan angka meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Lalu: ${formatNumber(meterLalu)} m³\n• Meter Kini: ${formatNumber(meterKini)} m³\n• Pemakaian: ${formatNumber(pemakaian)} m³\n• Total Tagihan: ${formatRupiah(totalTagihan)}`,
-      () => executeSaveMeter(id, meterKini, fotoMeter),
-      'Ya, Simpan Meter',
-      false
+      isSpike ? 'Konfirmasi Lonjakan Pemakaian' : 'Konfirmasi Catat Meter',
+      `${isSpike ? `PERINGATAN: Pemakaian ${formatNumber(pemakaian)} m³ melebihi batas wajar (${formatNumber(batasLonjakan)} m³). Pastikan angka meter sudah benar.\n\n` : ''}Simpan angka meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Lalu: ${formatNumber(meterLalu)} m³\n• Meter Kini: ${formatNumber(meterKini)} m³\n• Pemakaian: ${formatNumber(pemakaian)} m³\n• Total Tagihan: ${formatRupiah(totalTagihan)}`,
+      () => executeSaveMeter(id, meterKini, fotoMeter, isSpike),
+      isSpike ? 'Ya, Konfirmasi Lonjakan' : 'Ya, Simpan Meter',
+      isSpike
     );
   };
   const executeProcessPayment = (tx: PaymentTransaction) => {
@@ -907,6 +1286,7 @@ export default function App() {
   };
 
   const handleProcessPayment = (tx: PaymentTransaction) => {
+    if (!requireWritableBackend('memproses pembayaran')) return;
     const bayar = Math.max(0, Number(tx.jumlahBayar) || 0);
     requestConfirm(
       'Konfirmasi Proses Pembayaran',
@@ -917,7 +1297,7 @@ export default function App() {
     );
   };
 
-  const executeReviseMeter = (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string) => {
+  const executeReviseMeter = (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string, konfirmasiLonjakan = false) => {
     const cust = customers.find(c => c.id === id);
     if (!cust) return;
     const dateStr = formatTanggal(new Date());
@@ -926,7 +1306,8 @@ export default function App() {
       if (m.id === id) {
         const oldMeterKini = m.meterKini, oldMeterLalu = m.meterLalu, oldPemakaian = m.pemakaian;
         const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
-        const newBiayaAir = newPemakaian * settings.tarifDefault;
+        const rowTarif = Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
+        const newBiayaAir = newPemakaian * rowTarif;
         const tunggakanLalu = m.tunggakanLalu || 0;
         const newTotalTagihan = newBiayaAir + tunggakanLalu;
         const terbayar = m.terbayar || 0;
@@ -944,16 +1325,17 @@ export default function App() {
           : fotoMeter !== undefined
             ? (fotoMeter.startsWith('data:image/') ? undefined : fotoMeter)
             : m.fotoUrl;
-        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
+        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, tarif: rowTarif, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
       return m;
     }));
 
     setCustomers(prev => prev.map(c => {
       if (c.id === id) {
-        const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
-        const newBiayaAir = newPemakaian * settings.tarifDefault;
         const m = meterRecords.find(rec => rec.id === id);
+        const rowTarif = m && Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
+        const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
+        const newBiayaAir = newPemakaian * rowTarif;
         const tunggakanLalu = m ? m.tunggakanLalu : c.tunggakan;
         const total = newBiayaAir + tunggakanLalu;
         const terbayar = m?.terbayar || 0;
@@ -966,7 +1348,7 @@ export default function App() {
     const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin Web', fotoMeter });
+    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin Web', fotoMeter, konfirmasiLonjakan });
 
     showCenterPopup(
       'Revisi Meter Berhasil',
@@ -976,19 +1358,37 @@ export default function App() {
 
   const handleReviseMeter = (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string) => {
     if (!requireAdminAction('revisi catatan meter')) return;
+    if (!requireWritableBackend('merevisi catatan meter')) return;
+    const cleanReason = String(reason || '').trim();
+    if (cleanReason.length < 5) {
+      showToast('Alasan revisi meter wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
+    if (!Number.isFinite(newMeterLalu) || newMeterLalu < 0 || !Number.isFinite(newMeterKini) || newMeterKini < newMeterLalu) {
+      showToast('Meter lalu tidak boleh negatif dan meter kini harus lebih besar atau sama dengan meter lalu.', 'error', 'Angka Meter Tidak Valid');
+      return;
+    }
     const cust = customers.find(c => c.id === id);
     if (!cust) return;
     const existing = meterRecords.find(m => m.id === id);
     const oldMeterKini = existing ? existing.meterKini : cust.meterAwal;
+    const rowTarif = existing && Number(existing.tarif) > 0 ? Number(existing.tarif) : settings.tarifDefault;
     const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
-    const newTotalTagihan = newPemakaian * settings.tarifDefault + (existing ? existing.tunggakanLalu : cust.tunggakan);
+    const newTotalTagihan = newPemakaian * rowTarif + (existing ? existing.tunggakanLalu : cust.tunggakan);
+    const terbayar = existing?.terbayar || 0;
+    if (terbayar > newTotalTagihan) {
+      showToast(`Revisi ditolak: pelanggan sudah membayar ${formatRupiah(terbayar)}, melebihi total tagihan baru ${formatRupiah(newTotalTagihan)}. Batalkan atau revisi pembayaran terkait terlebih dahulu.`, 'error', 'Pembayaran Melebihi Tagihan');
+      return;
+    }
+    const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
+    const isSpike = newPemakaian > batasLonjakan;
 
     requestConfirm(
-      'Konfirmasi Revisi Meter',
-      `Simpan koreksi meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Kini: ${formatNumber(oldMeterKini)} ➔ ${formatNumber(newMeterKini)} m³\n• Pemakaian Baru: ${formatNumber(newPemakaian)} m³\n• Total Tagihan Baru: ${formatRupiah(newTotalTagihan)}\n• Alasan: ${reason}`,
-      () => executeReviseMeter(id, newMeterKini, newMeterLalu, reason, fotoMeter, petugas),
-      'Ya, Simpan Revisi',
-      false
+      isSpike ? 'Konfirmasi Lonjakan Revisi Meter' : 'Konfirmasi Revisi Meter',
+      `${isSpike ? `PERINGATAN: Pemakaian baru ${formatNumber(newPemakaian)} m³ melebihi batas wajar (${formatNumber(batasLonjakan)} m³).\n\n` : ''}Simpan koreksi meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Kini: ${formatNumber(oldMeterKini)} ➔ ${formatNumber(newMeterKini)} m³\n• Pemakaian Baru: ${formatNumber(newPemakaian)} m³\n• Total Tagihan Baru: ${formatRupiah(newTotalTagihan)}\n• Alasan: ${cleanReason}`,
+      () => executeReviseMeter(id, newMeterKini, newMeterLalu, cleanReason, fotoMeter, petugas, isSpike),
+      isSpike ? 'Ya, Konfirmasi Lonjakan' : 'Ya, Simpan Revisi',
+      isSpike
     );
   };
 
@@ -1001,7 +1401,7 @@ export default function App() {
       if (m.id === id) {
         const logEntry: MeterRevisionLog = { id: `REV-RESET-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: m.meterKini, meterKiniSesudah: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: 0, alasan: `Reset/Batal: ${reason}`, petugas: 'Admin Air', tipe: 'BATAL_CATAT' };
         const totalTagihan = m.tunggakanLalu, terbayar = m.terbayar || 0, sisaTagihan = Math.max(0, totalTagihan - terbayar);
-        return { ...m, meterKini: m.meterLalu, pemakaian: 0, biayaAir: 0, totalTagihan, sisaTagihan, status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', fotoMeter: undefined, fotoUrl: undefined, isRecorded: false, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: `Batal Catat: ${reason}`, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
+        return { ...m, meterKini: m.meterLalu, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, totalTagihan, sisaTagihan, status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', fotoMeter: undefined, fotoUrl: undefined, isRecorded: false, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: `Batal Catat: ${reason}`, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
       return m;
     }));
@@ -1023,22 +1423,48 @@ export default function App() {
 
   const handleResetMeter = (id: string, reason: string) => {
     if (!requireAdminAction('pembatalan catatan meter')) return;
+    if (!requireWritableBackend('membatalkan catatan meter')) return;
+    const cleanReason = String(reason || '').trim();
+    if (cleanReason.length < 5) {
+      showToast('Alasan pembatalan catatan meter wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
     const cust = customers.find(c => c.id === id);
     if (!cust) return;
+    const existing = meterRecords.find(m => m.id === id);
+    const terbayar = existing?.terbayar || 0;
+    const tunggakanLalu = existing?.tunggakanLalu || 0;
+    if (terbayar > tunggakanLalu) {
+      showToast(`Tidak dapat membatalkan catatan meter: sudah ada pembayaran ${formatRupiah(terbayar)} yang melebihi tunggakan awal ${formatRupiah(tunggakanLalu)}. Batalkan atau revisi pembayaran terkait terlebih dahulu.`, 'error', 'Pembatalan Diblokir');
+      return;
+    }
 
     requestConfirm(
       'Konfirmasi Reset Catatan Meter',
       `Batalkan catatan meter ${cust.nama} (${cust.id})?\nStatus akan dikembalikan ke Belum Input.`,
-      () => executeResetMeter(id, reason),
+      () => executeResetMeter(id, cleanReason),
       'Ya, Reset Catatan',
       true
     );
   };
 
-  const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string) => {
+  const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false) => {
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     const cleanNewBayar = Number(newJumlahBayar);
+    const cleanReason = String(reason || '').trim();
     if (!tx || tx.isCancelled || !Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) return;
+
+    const txMonthKey = getTxMonthKey(tx);
+    const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+    const isClosedPeriod = Boolean(txMonthKey && activeMonthKey && txMonthKey < activeMonthKey);
+    if (isClosedPeriod && (!allowClosedPeriod || cleanReason.length < 15)) {
+      showToast(`Revisi transaksi periode tertutup (${txMonthKey}) membutuhkan konfirmasi dan alasan minimal 15 karakter.`, 'error', 'Periode Tertutup');
+      return;
+    }
+    if (!isClosedPeriod && cleanReason.length < 5) {
+      showToast('Alasan revisi pembayaran wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
 
     const oldBayar = Number(tx.jumlahBayar) || 0;
     const invoiceTotalAtTx = Number(tx.totalTagihan) > 0
@@ -1051,7 +1477,7 @@ export default function App() {
 
     const diff = cleanNewBayar - oldBayar;
     const dateStr = formatTanggal(new Date());
-    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: reason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
+    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: cleanReason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
     const newSisaTunggakan = Math.max(0, invoiceTotalAtTx - cleanNewBayar);
     const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
     const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
@@ -1059,7 +1485,7 @@ export default function App() {
     const nextTunggakan = Math.max(0, Math.max(0, Number(targetCustomer?.tunggakan) || 0) - diff);
 
     setTransactions(prev => prev.map(t => {
-      if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
       return t;
     }));
     setCustomers(prev => prev.map(c => {
@@ -1093,7 +1519,8 @@ export default function App() {
       metode: newMetode,
       kasir: newKasir,
       keterangan: newKeterangan,
-      alasan: reason
+      alasan: cleanReason,
+      allowClosedPeriod: Boolean(allowClosedPeriod)
     });
 
     showCenterPopup(
@@ -1102,10 +1529,27 @@ export default function App() {
     );
   };
 
-  const handleRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string) => {
+  const handleRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false) => {
     if (!requireAdminAction('revisi transaksi pembayaran')) return;
+    if (!requireWritableBackend('merevisi pembayaran')) return;
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     if (!tx || tx.isCancelled) return;
+    const cleanReason = String(reason || '').trim();
+    const txMonthKey = getTxMonthKey(tx);
+    const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+    const isClosedPeriod = Boolean(txMonthKey && activeMonthKey && txMonthKey < activeMonthKey);
+    if (isClosedPeriod && (!allowClosedPeriod || cleanReason.length < 15)) {
+      showToast(`Revisi transaksi periode tertutup (${txMonthKey}) membutuhkan konfirmasi dan alasan minimal 15 karakter.`, 'error', 'Periode Tertutup');
+      return;
+    }
+    if (!isClosedPeriod && cleanReason.length < 5) {
+      showToast('Alasan revisi pembayaran wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
+    if (!['Tunai', 'Transfer'].includes(newMetode)) {
+      showToast('Metode pembayaran hanya boleh Tunai atau Transfer.', 'error', 'Metode Tidak Valid');
+      return;
+    }
     const cleanNewBayar = Number(newJumlahBayar);
     if (!Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) {
       showToast('Nominal revisi harus lebih besar dari Rp 0.', 'error', 'Nominal Tidak Valid');
@@ -1121,21 +1565,33 @@ export default function App() {
 
     requestConfirm(
       'Konfirmasi Revisi Pembayaran',
-      `Simpan koreksi transaksi ${noTransaksi} untuk ${tx.namaPelanggan}?\n\n• Nominal Bayar: ${formatRupiah(tx.jumlahBayar)} ➔ ${formatRupiah(cleanNewBayar)}\n• Metode: ${newMetode}\n• Alasan: ${reason}`,
-      () => executeRevisePayment(noTransaksi, cleanNewBayar, newMetode, newKasir, newKeterangan, reason),
+      `Simpan koreksi transaksi ${noTransaksi} untuk ${tx.namaPelanggan}?\n\n• Nominal Bayar: ${formatRupiah(tx.jumlahBayar)} ➔ ${formatRupiah(cleanNewBayar)}\n• Metode: ${newMetode}\n• Alasan: ${cleanReason}`,
+      () => executeRevisePayment(noTransaksi, cleanNewBayar, newMetode, newKasir, newKeterangan, cleanReason, Boolean(allowClosedPeriod)),
       'Ya, Simpan Revisi',
       false
     );
   };
 
-  const executeCancelPayment = (noTransaksi: string, reason: string) => {
+  const executeCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false) => {
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     if (!tx || tx.isCancelled) return;
+    const cleanReason = String(reason || '').trim();
+    const txMonthKey = getTxMonthKey(tx);
+    const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+    const isClosedPeriod = Boolean(txMonthKey && activeMonthKey && txMonthKey < activeMonthKey);
+    if (isClosedPeriod && (!allowClosedPeriod || cleanReason.length < 15)) {
+      showToast(`Pembatalan transaksi periode tertutup (${txMonthKey}) membutuhkan konfirmasi dan alasan minimal 15 karakter.`, 'error', 'Periode Tertutup');
+      return;
+    }
+    if (!isClosedPeriod && cleanReason.length < 5) {
+      showToast('Alasan pembatalan transaksi wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
     const bayarToRevert = tx.jumlahBayar, dateStr = formatTanggal(new Date());
-    const logEntry: PaymentRevisionLog = { id: `REV-VOID-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: bayarToRevert, jumlahBayarSesudah: 0, metodeSebelum: tx.metode, metodeSesudah: tx.metode, alasan: `Dibatalkan: ${reason}`, petugas: tx.kasir, tipe: 'BATAL_TRANSAKSI' };
+    const logEntry: PaymentRevisionLog = { id: `REV-VOID-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: bayarToRevert, jumlahBayarSesudah: 0, metodeSebelum: tx.metode, metodeSesudah: tx.metode, alasan: `Dibatalkan: ${cleanReason}`, petugas: tx.kasir, tipe: 'BATAL_TRANSAKSI' };
 
     setTransactions(prev => prev.map(t => {
-      if (t.noTransaksi === noTransaksi) return { ...t, statusPembayaran: 'DIBATALKAN', isCancelled: true, cancelledAt: dateStr, cancelReason: reason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      if (t.noTransaksi === noTransaksi) return { ...t, statusPembayaran: 'DIBATALKAN', isCancelled: true, cancelledAt: dateStr, cancelReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
       return t;
     }));
     setCustomers(prev => prev.map(c => {
@@ -1154,38 +1610,68 @@ export default function App() {
       return m;
     }));
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'cancelPayment', noTransaksi, alasan: reason, reason });
+    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      action: 'cancelPayment',
+      noTransaksi,
+      alasan: cleanReason,
+      reason: cleanReason,
+      allowClosedPeriod: Boolean(allowClosedPeriod)
+    });
     showCenterPopup(
       'Transaksi Dibatalkan',
       `${tx.namaPelanggan} • ${formatRupiah(bayarToRevert)} dikembalikan ke tagihan`
     );
   };
 
-  const handleCancelPayment = (noTransaksi: string, reason: string) => {
+  const handleCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false) => {
     if (!requireAdminAction('pembatalan transaksi pembayaran')) return;
+    if (!requireWritableBackend('membatalkan pembayaran')) return;
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     if (!tx || tx.isCancelled) return;
+    const cleanReason = String(reason || '').trim();
+    const txMonthKey = getTxMonthKey(tx);
+    const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+    const isClosedPeriod = Boolean(txMonthKey && activeMonthKey && txMonthKey < activeMonthKey);
+    if (isClosedPeriod && (!allowClosedPeriod || cleanReason.length < 15)) {
+      showToast(`Pembatalan transaksi periode tertutup (${txMonthKey}) membutuhkan konfirmasi dan alasan minimal 15 karakter.`, 'error', 'Periode Tertutup');
+      return;
+    }
+    if (!isClosedPeriod && cleanReason.length < 5) {
+      showToast('Alasan pembatalan transaksi wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
 
     requestConfirm(
       'Konfirmasi Batalkan Transaksi',
       `Batalkan transaksi ${noTransaksi} milik ${tx.namaPelanggan} sebesar ${formatRupiah(tx.jumlahBayar)}?\nTagihan pelanggan akan dikembalikan ke status belum bayar.`,
-      () => executeCancelPayment(noTransaksi, reason),
+      () => executeCancelPayment(noTransaksi, cleanReason, Boolean(allowClosedPeriod)),
       'Ya, Batalkan Transaksi',
       true
     );
   };
 
-  const handleReconcileCash = (targetAmount: number, specificTxId?: string) => {
+  const handleReconcileCash = (targetAmount: number, kategori: string, alasan: string) => {
     if (!requireAdminAction('rekonsiliasi kas')) return;
-    if (specificTxId) { handleCancelPayment(specificTxId, `Rekonsiliasi kas fisik: penyesuaian agar kas menjadi ${formatRupiah(targetAmount)}`); return; }
-    if (!Number.isFinite(Number(targetAmount)) || Number(targetAmount) < 0) {
+    if (!requireWritableBackend('menjalankan rekonsiliasi kas')) return;
+    const cleanTarget = Number(targetAmount);
+    if (!Number.isFinite(cleanTarget) || cleanTarget < 0) {
       showToast('Jumlah kas fisik harus berupa angka nol atau lebih.', 'error', 'Nominal Tidak Valid');
+      return;
+    }
+    const cleanKategori = String(kategori || '').trim();
+    const cleanAlasan = String(alasan || '').trim();
+    if (cleanKategori.length < 2) {
+      showToast('Kategori selisih kas wajib dipilih.', 'error', 'Kategori Wajib');
+      return;
+    }
+    if (cleanAlasan.length < 10) {
+      showToast('Alasan penyesuaian kas wajib diisi minimal 10 karakter.', 'error', 'Alasan Terlalu Singkat');
       return;
     }
     const periodTxs = filterTransactionsByPeriod(transactions, settings.periodeAktif)
       .filter(t => !t.isCancelled && !['REVISI METER', 'REVISI PEMBAYARAN'].includes(String(t.metode || '').toUpperCase()));
     const activeTotal = periodTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
-    const adjustment = Number(targetAmount) - activeTotal;
+    const adjustment = cleanTarget - activeTotal;
     if (!Number.isFinite(adjustment) || adjustment === 0) return;
 
     const now = new Date();
@@ -1193,6 +1679,8 @@ export default function App() {
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
     const noTransaksi = `REKONSILIASI-${now.getTime()}-${requestId}`;
+    const keterangan = `[${cleanKategori}] ${cleanAlasan}`;
+    const petugas = currentUser?.namaLengkap || 'Admin';
     const adjustmentTx: PaymentTransaction = {
       noTransaksi,
       tanggal: formatTanggal(now),
@@ -1202,20 +1690,21 @@ export default function App() {
       jumlahBayar: adjustment,
       sisaTunggakan: 0,
       statusPembayaran: 'LUNAS',
-      keterangan: `Penyesuaian kas menuju ${formatRupiah(targetAmount)}`,
+      keterangan,
       metode: 'PENYESUAIAN',
-      kasir: currentUser?.namaLengkap || 'Admin'
+      kasir: petugas
     };
     setTransactions(prev => [adjustmentTx, ...prev]);
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'reconcileCash',
       noTransaksi,
-      targetKas: targetAmount,
-      keterangan: adjustmentTx.keterangan,
-      petugas: adjustmentTx.kasir,
-      clientTs: now.toISOString()
+      targetKas: cleanTarget,
+      kategori: cleanKategori,
+      alasan: cleanAlasan,
+      keterangan,
+      petugas
     });
-    showCenterPopup('Rekonsiliasi Kas Tersimpan', `Kas disesuaikan menuju ${formatRupiah(targetAmount)}`);
+    showCenterPopup('Rekonsiliasi Kas Tersimpan', `Kas disesuaikan menuju ${formatRupiah(cleanTarget)}`);
   };
 
   const handleArchiveCurrentPeriod = () => {
@@ -1226,6 +1715,7 @@ export default function App() {
 
   const handleConfirmRollover = (newPeriodName: string) => {
     if (!requireAdminAction('pergantian periode bulanan')) return;
+    if (!requireWritableBackend('menutup periode bulanan')) return;
     const monthNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
     const currentPeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const currentParts = currentPeriod.split(/\s+/);
@@ -1255,7 +1745,7 @@ export default function App() {
     setMeterRecords(prev => prev.map(m => {
       const newAwal = m.meterKini > 0 ? m.meterKini : m.meterLalu;
             const unpaidBalance = Math.max(0, m.totalTagihan - (m.terbayar || 0));
-      return { ...m, meterLalu: newAwal, meterKini: newAwal, pemakaian: 0, biayaAir: 0, tunggakanLalu: unpaidBalance, totalTagihan: unpaidBalance, status: unpaidBalance > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: unpaidBalance, isRecorded: false, fotoMeter: undefined, fotoUrl: undefined, isRevised: false, revisionCount: 0 };
+      return { ...m, meterLalu: newAwal, meterKini: newAwal, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: unpaidBalance, totalTagihan: unpaidBalance, status: unpaidBalance > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: unpaidBalance, isRecorded: false, fotoMeter: undefined, fotoUrl: undefined, isRevised: false, revisionCount: 0 };
     }));
 
     setSettings(prev => ({ ...prev, periodeAktif: cleanNewPeriod }));
@@ -1300,6 +1790,7 @@ export default function App() {
 
   const handleImportJson = (rawInput: string) => {
     if (!requireAdminAction('impor data JSON')) return;
+    if (!requireWritableBackend('mengimpor data JSON')) return;
     try {
       const cleaned = rawInput.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
       const data = JSON.parse(cleaned);
@@ -1319,6 +1810,7 @@ export default function App() {
 
   const handleResetDefault = () => {
     if (!requireAdminAction('reset data sistem')) return;
+    if (!requireWritableBackend('mereset data sistem')) return;
     setSettings(INITIAL_SETTINGS); setCustomers(INITIAL_CUSTOMERS); setMeterRecords(INITIAL_METER_RECORDS); setTransactions(INITIAL_TRANSACTIONS); setPeriodReports(INITIAL_PERIOD_REPORTS);
     setCheckpoint(null);
     try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {}
@@ -1327,43 +1819,88 @@ export default function App() {
 
   const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
 
+  const outdatedBackendBanner = isBackendOutdated ? (
+    <div
+      role="alert"
+      className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
+    >
+      <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <div className="flex items-start sm:items-center gap-2 min-w-0">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+          <p className="leading-snug">
+            <strong className="font-bold text-amber-200">Backend Apps Script perlu diperbarui ke versi terbaru</strong>{' '}
+            (terdeteksi {backendApiVersion && backendApiVersion > 0 ? `v${backendApiVersion}` : 'versi lama'}, dibutuhkan v{REQUIRED_API_VERSION}). Aksi tulis sementara dinonaktifkan.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isCheckingApiVersion}
+            onClick={() => void checkBackendVersion(syncConfig.webAppUrl)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 font-semibold disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingApiVersion ? 'animate-spin' : ''}`} />
+            <span>{isCheckingApiVersion ? 'Memeriksa...' : 'Cek Ulang'}</span>
+          </button>
+          {currentUser && isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('apps_script')}
+              className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-colors"
+            >
+              Buka Kode Script
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (!currentUser) {
     return (
-      <LoginView
-        webAppUrl={syncConfig.webAppUrl}
-        localUsers={users}
-        onLoginSuccess={handleLoginSuccess}
-        onSaveWebAppUrl={(url) =>
-          setSyncConfig(prev => ({
-            ...prev,
-            webAppUrl: url.trim(),
-            status: url.trim() ? 'connected' : 'disconnected'
-          }))
-        }
-      />
+      <div className="min-h-screen flex flex-col bg-slate-950">
+        {outdatedBackendBanner}
+        <div className="flex-1">
+          <LoginView
+            webAppUrl={syncConfig.webAppUrl}
+            localUsers={users}
+            onLoginSuccess={handleLoginSuccess}
+            onSaveWebAppUrl={(url) =>
+              setSyncConfig(prev => ({
+                ...prev,
+                webAppUrl: url.trim(),
+                status: url.trim() ? 'connected' : 'disconnected'
+              }))
+            }
+          />
+        </div>
+      </div>
     );
   }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      <Header
-        settings={settings}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-        isSyncing={isAutoSyncing}
-        onManualSync={() => void pullLatestDataFromCloud({ force: true, silent: false })}
-      />
+      <div className="sticky top-0 z-40">
+        {outdatedBackendBanner}
+        <Header
+          settings={settings}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+          isSyncing={isAutoSyncing}
+          onManualSync={() => void pullLatestDataFromCloud({ force: true, silent: false })}
+        />
+      </div>
       <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
         <Navigation activeTab={activeTab} onSelectTab={setActiveTab} unpaidCount={unpaidCustomersCount} userRole={currentUser.role} onLogout={handleLogout} />
         <main className="flex-1 min-w-0 w-full p-4 md:p-6 lg:p-8 pb-24 md:pb-8">
           <Suspense fallback={<div className="p-6 text-slate-400 text-sm">Memuat halaman...</div>}>
             {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
-            {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
-            {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
+            {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
+            {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
             {activeTab === 'pembayaran' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
             {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} />}
             {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
-            {isAdmin && activeTab === 'setting' && <SettingView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} periodReports={periodReports} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={handleResetDefault} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => setIsSyncModalOpen(true)} onOpenRollover={() => setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={handleDownloadSheet} onOpenAppsScriptHub={() => setActiveTab('apps_script')} onOpenHistory={() => setActiveTab('riwayat')} currentUser={currentUser} users={users} onAddUser={handleAddUser} onUpdateUser={handleUpdateUser} onDeleteUser={handleDeleteUser} onForceLogoutUser={handleForceLogoutUser} onRefreshUsers={handleRefreshUsers} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
+            {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={handleResetDefault} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
             {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
           </Suspense>
         </main>
@@ -1372,8 +1909,8 @@ export default function App() {
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
-        {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} customers={customers} settings={settings} onReconcileCash={handleReconcileCash} onCancelPayment={handleCancelPayment} onRevisePayment={handleRevisePayment} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} />}
+        {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} customers={customers} settings={settings} onReconcileCash={handleReconcileCash} />}
+        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div

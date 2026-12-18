@@ -380,6 +380,27 @@ export function isSafeImageSrc(src?: string | null): string | undefined {
   return undefined;
 }
 
+const DRIVE_PHOTO_REF_RE = /^drive:([A-Za-z0-9_-]{10,120})$/;
+
+export function isDrivePhotoRef(src?: string | null): boolean {
+  if (!src || typeof src !== 'string') return false;
+  return DRIVE_PHOTO_REF_RE.test(src.trim());
+}
+
+export function extractDriveFileId(src?: string | null): string | undefined {
+  if (!src || typeof src !== 'string') return undefined;
+  const match = src.trim().match(DRIVE_PHOTO_REF_RE);
+  return match ? match[1] : undefined;
+}
+
+export function isSafeMeterPhotoRef(src?: string | null): string | undefined {
+  if (!src || typeof src !== 'string') return undefined;
+  const trimmed = src.trim();
+  if (!trimmed) return undefined;
+  if (DRIVE_PHOTO_REF_RE.test(trimmed)) return trimmed;
+  return isSafeImageSrc(trimmed);
+}
+
 export function isRevisionLogMethod(metode?: string | null): boolean {
   const normalized = String(metode || '').trim().toUpperCase();
   return normalized === 'REVISI METER' || normalized === 'REVISI PEMBAYARAN';

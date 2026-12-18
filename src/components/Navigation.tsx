@@ -84,10 +84,9 @@ export const Navigation: React.FC<NavigationProps> = ({
     },
     {
       id: 'setting',
-      label: 'Setting',
-      mobileLabel: 'Setting',
-      icon: Settings,
-      adminOnly: true
+      label: userRole === 'admin' ? 'Setting' : 'Akun',
+      mobileLabel: userRole === 'admin' ? 'Setting' : 'Akun',
+      icon: Settings
     }
   ];
 
@@ -97,7 +96,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   // Mobile bottom navigation:
   // Admin: Dashboard, Pelanggan, Meter, Bayar, Laporan, Setting (6 items)
-  // Petugas: Dashboard, Pelanggan, Meter, Bayar, Laporan (5 items)
+  // Petugas: Dashboard, Pelanggan, Meter, Bayar, Laporan, Akun (6 items)
   const mobileBottomItems = visibleSidebarItems.filter((item) => item.id !== 'riwayat');
 
   return (

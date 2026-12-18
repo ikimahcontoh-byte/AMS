@@ -5,10 +5,12 @@ import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters'
 import SETUP_GS_RAW from '../../Setup.gs?raw';
 import CODE_GS_RAW from '../../Code.gs?raw';
 import API_GS_RAW from '../../Api.gs?raw';
+import MIGRASI_GS_RAW from '../../Migrasi.gs?raw';
 
 export const SETUP_GS_CODE = SETUP_GS_RAW;
 export const CODE_GS_CODE = CODE_GS_RAW;
 export const API_GS_CODE = API_GS_RAW;
+export const MIGRASI_GS_CODE = MIGRASI_GS_RAW;
 
 function escapeGsString(value: string): string {
   return String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
@@ -71,7 +73,7 @@ export function generateSetupGsCode(
   return SETUP_GS_RAW
     .replace(/\["Tarif Default",\s*\d+\]/, () => `["Tarif Default", ${Number(settings.tarifDefault) || 0}]`)
     .replace(/\["Nama Usaha",\s*"[^"]*"\]/, () => `["Nama Usaha", "${escapeGsString(settings.namaUsaha)}"]`)
-    .replace(/\["Periode Aktif",\s*"[^"]*"\]/, () => `["Periode Aktif", "${escapeGsString(cleanPeriode)}"]`)
+    .replace(/\["Periode Aktif",\s*[^\]]+\]/, () => `["Periode Aktif", "${escapeGsString(cleanPeriode)}"]`)
     .replace(/var customerData = \[[\s\S]*?\];/, () => `var customerData = ${formatGsArray(customerRows)};`)
     .replace(/var meterData = \[[\s\S]*?\];/, () => `var meterData = ${formatGsArray(meterRows)};`)
     .replace(/var sample = \[[\s\S]*?\];/, () => `var sample = ${formatGsArray(pembayaranRows)};`)

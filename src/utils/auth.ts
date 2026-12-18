@@ -1,5 +1,22 @@
 import { AppUser, UserRole } from '../types';
 
+export const MIN_PASSWORD_LENGTH = 8;
+
+export function validateNewPassword(
+  password: string,
+  username?: string
+): { ok: boolean; message: string } {
+  const pass = String(password || '');
+  const cleanUser = String(username || '').trim().toLowerCase();
+  if (pass.length < MIN_PASSWORD_LENGTH) {
+    return { ok: false, message: `Password minimal ${MIN_PASSWORD_LENGTH} karakter.` };
+  }
+  if (cleanUser && pass.trim().toLowerCase() === cleanUser) {
+    return { ok: false, message: 'Password tidak boleh sama dengan username.' };
+  }
+  return { ok: true, message: '' };
+}
+
 export async function hashPasswordSha256(plainText: string): Promise<string> {
   const normalized = String(plainText);
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {

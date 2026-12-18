@@ -1,10 +1,31 @@
+export const REQUIRED_API_VERSION = 2;
+
 const QUEUE_KEY = 'air_system_offline_queue_v1';
 const DEAD_KEY = 'air_system_offline_dead_v1';
 const MAX_BAD_RESPONSE_ATTEMPTS = 5;
 const MAX_DEAD_LETTERS = 50;
 
 let activeFlush: Promise<number> | null = null;
+let inflightActionCount = 0;
 let context: { username?: string; periode?: string } = {};
+let writesBlockedByApiVersion = false;
+
+export function parseApiVersion(value: unknown): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : 0;
+}
+
+export function isApiVersionCompatible(apiVersion: unknown): boolean {
+  return parseApiVersion(apiVersion) >= REQUIRED_API_VERSION;
+}
+
+export function setWritesBlockedByApiVersion(blocked: boolean): void {
+  writesBlockedByApiVersion = blocked;
+}
+
+export function areWritesBlockedByApiVersion(): boolean {
+  return writesBlockedByApiVersion;
+}
 
 export interface OfflineActionItem {
   id: string;
@@ -19,6 +40,7 @@ export interface OfflineActionItem {
 export interface OfflineRejection {
   action: string;
   message: string;
+  code?: string;
   at: string;
   payload: Record<string, any>;
 }
@@ -76,10 +98,11 @@ export function loadDeadLetters(): OfflineRejection[] {
   }
 }
 
-function reportRejected(payload: Record<string, any>, message: string): void {
+function reportRejected(payload: Record<string, any>, message: string, code?: string): void {
   const entry: OfflineRejection = {
     action: String(payload?.action || ''),
     message: message || 'Ditolak server.',
+    code: code ? String(code) : undefined,
     at: new Date().toISOString(),
     payload
   };
@@ -116,6 +139,7 @@ export async function sendOrQueueAction(
   token: string | undefined,
   payload: Record<string, any>
 ): Promise<boolean> {
+  if (writesBlockedByApiVersion) return false;
   const url = (webAppUrl || '').trim();
   if (!url || !/^https?:\/\//i.test(url)) return false;
 
@@ -150,11 +174,12 @@ export async function sendOrQueueAction(
     return false;
   }
 
+  inflightActionCount++;
   try {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...stamped, token })
+      body: JSON.stringify({ ...stamped, offlineQueued: false, token })
     });
     const data = await res.json();
     if (!data) {
@@ -169,7 +194,7 @@ export async function sendOrQueueAction(
         enqueue();
       } else {
         // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
-        reportRejected(stamped, data.message);
+        reportRejected(stamped, data.message, data.code);
       }
       return false;
     }
@@ -177,6 +202,8 @@ export async function sendOrQueueAction(
   } catch {
     enqueue();
     return false;
+  } finally {
+    inflightActionCount = Math.max(0, inflightActionCount - 1);
   }
 }
 
@@ -201,6 +228,7 @@ async function flushQueue(
   webAppUrl: string | undefined,
   token: string | undefined
 ): Promise<number> {
+  if (writesBlockedByApiVersion) return 0;
   const url = (webAppUrl || '').trim();
   if (!url || !/^https?:\/\//i.test(url) || !token) return 0;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
@@ -220,7 +248,7 @@ async function flushQueue(
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...item.payload, token })
+        body: JSON.stringify({ ...item.payload, offlineQueued: true, token })
       });
       data = await res.json();
     } catch (err) {
@@ -250,7 +278,7 @@ async function flushQueue(
       break; // server sibuk: urutan tetap dijaga
     }
     // Ditolak permanen: pindahkan ke dead-letter agar TIDAK memblokir item di belakangnya.
-    reportRejected(item.payload, data?.message || 'Ditolak server.');
+    reportRejected(item.payload, data?.message || 'Ditolak server.', data?.code);
     removeFromQueue(new Set([item.id]));
   }
 
@@ -263,4 +291,18 @@ export function hasPendingOfflineActions(): boolean {
   return loadOfflineQueue().some(
     item => !item.username || !me || item.username.trim().toLowerCase() === me
   );
+}
+
+/** Cek apakah sedang ada aksi tulis yang masih berjalan (in-flight) ke server. */
+export function hasInflightActions(): boolean {
+  return inflightActionCount > 0 || activeFlush !== null;
+}
+
+/** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat saat logout. */
+export function clearOfflineDeadLetters(): void {
+  try {
+    localStorage.removeItem(DEAD_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }

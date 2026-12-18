@@ -16,10 +16,12 @@ import {
   Edit3,
   History,
   ShieldAlert,
-  AlertTriangle
+  AlertTriangle,
+  Loader2
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeImageSrc, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
+import { fetchPrivateMeterPhoto, estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 
@@ -44,6 +46,8 @@ interface InputMeterViewProps {
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
   currentUserName?: string;
+  webAppUrl?: string;
+  authToken?: string;
 }
 
 export const InputMeterView: React.FC<InputMeterViewProps> = ({
@@ -59,7 +63,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   onRequestConfirm,
   onShowToast,
   userRole = 'admin',
-  currentUserName = 'Admin Air'
+  currentUserName = 'Admin Air',
+  webAppUrl,
+  authToken
 }) => {
   const isAdmin = userRole === 'admin';
   const [searchTerm, setSearchTerm] = useState('');
@@ -78,14 +84,20 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [inputMeterKini, setInputMeterKini] = useState<string>(
     activeMeterRecord && activeMeterRecord.isRecorded ? String(activeMeterRecord.meterKini) : ''
   );
-  const getMeterPhotoSrc = (rec?: MeterRecord) => isSafeImageSrc(rec?.fotoMeter) || isSafeImageSrc(rec?.fotoUrl);
+  const getMeterPhotoSrc = (rec?: MeterRecord) => isSafeMeterPhotoRef(rec?.fotoMeter) || isSafeMeterPhotoRef(rec?.fotoUrl);
 
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => getMeterPhotoSrc(activeMeterRecord)
   );
+  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | undefined>(() => isSafeImageSrc(getMeterPhotoSrc(activeMeterRecord)));
+  const [isLoadingThumb, setIsLoadingThumb] = useState(false);
+  const [thumbLoadError, setThumbLoadError] = useState('');
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [photoErrorMsg, setPhotoErrorMsg] = useState('');
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
+  const [resolvedModalSrc, setResolvedModalSrc] = useState<string | undefined>(undefined);
+  const [isLoadingModalPhoto, setIsLoadingModalPhoto] = useState(false);
+  const [modalPhotoError, setModalPhotoError] = useState('');
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
@@ -119,6 +131,74 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     prevMeterStateRef.current = { id: selectedCustomerId, isRecorded: currentRecorded };
   }, [selectedCustomerId, activeMeterRecord?.isRecorded]);
 
+  useEffect(() => {
+    if (photoRemoved || (fotoMeter && fotoMeter.startsWith('data:image/'))) return;
+    const latest = getMeterPhotoSrc(activeMeterRecord);
+    if (latest && latest !== fotoMeter) {
+      setFotoMeter(latest);
+    }
+  }, [selectedCustomerId, activeMeterRecord?.fotoMeter, activeMeterRecord?.fotoUrl, photoRemoved]);
+
+  useEffect(() => {
+    if (!fotoMeter) {
+      setResolvedThumbSrc(undefined);
+      setIsLoadingThumb(false);
+      setThumbLoadError('');
+      return;
+    }
+    if (!isDrivePhotoRef(fotoMeter)) {
+      setResolvedThumbSrc(isSafeImageSrc(fotoMeter));
+      setIsLoadingThumb(false);
+      setThumbLoadError('');
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingThumb(true);
+    setThumbLoadError('');
+    setResolvedThumbSrc(undefined);
+    fetchPrivateMeterPhoto(fotoMeter, webAppUrl, authToken, controller.signal)
+      .then((dataUrl) => {
+        setResolvedThumbSrc(dataUrl);
+        setIsLoadingThumb(false);
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        setThumbLoadError(err?.message || 'Gagal memuat foto.');
+        setIsLoadingThumb(false);
+      });
+    return () => controller.abort();
+  }, [fotoMeter, webAppUrl, authToken]);
+
+  useEffect(() => {
+    if (!activePhotoModal) {
+      setResolvedModalSrc(undefined);
+      setIsLoadingModalPhoto(false);
+      setModalPhotoError('');
+      return;
+    }
+    if (!isDrivePhotoRef(activePhotoModal)) {
+      setResolvedModalSrc(isSafeImageSrc(activePhotoModal));
+      setIsLoadingModalPhoto(false);
+      setModalPhotoError('');
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingModalPhoto(true);
+    setModalPhotoError('');
+    setResolvedModalSrc(undefined);
+    fetchPrivateMeterPhoto(activePhotoModal, webAppUrl, authToken, controller.signal)
+      .then((dataUrl) => {
+        setResolvedModalSrc(dataUrl);
+        setIsLoadingModalPhoto(false);
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        setModalPhotoError(err?.message || 'Gagal memuat foto meter dari server.');
+        setIsLoadingModalPhoto(false);
+      });
+    return () => controller.abort();
+  }, [activePhotoModal, webAppUrl, authToken]);
+
   const handleSelectCustomer = (id: string) => {
     setSelectedCustomerId(id);
     const m = meterRecords.find(rec => rec.id === id);
@@ -133,12 +213,16 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const meterLalu = activeCustomer ? activeCustomer.meterAwal : 0;
   const numMeterKini = inputMeterKini === '' ? meterLalu : (Number(inputMeterKini) || 0);
   const pemakaian = Math.max(0, numMeterKini - meterLalu);
-  const tarif = settings.tarifDefault;
+  const isTarifFrozen = Boolean(activeMeterRecord?.isRecorded && Number(activeMeterRecord.tarif) > 0);
+  const tarif = isTarifFrozen ? Number(activeMeterRecord!.tarif) : settings.tarifDefault;
   const biayaAir = pemakaian * tarif;
-  const tunggakanLalu = activeCustomer ? activeCustomer.tunggakan : 0;
+  const tunggakanLalu = activeMeterRecord?.isRecorded
+    ? (Number(activeMeterRecord.tunggakanLalu) || 0)
+    : (activeCustomer ? activeCustomer.tunggakan : 0);
   const totalTagihan = biayaAir + tunggakanLalu;
 
-  const isPemakaianSpike = pemakaian > 40;
+  const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
+  const isPemakaianSpike = pemakaian > batasLonjakan;
   const isMeterSmaller = inputMeterKini !== '' && numMeterKini < meterLalu;
 
   const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -221,6 +305,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           const compressed = canvas.toDataURL('image/jpeg', 0.52);
           if (!compressed || !compressed.startsWith('data:image/jpeg')) {
             reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
+            return;
+          }
+          if (estimateBase64Bytes(compressed) > MAX_METER_PHOTO_BYTES) {
+            reportPhotoError('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.');
             return;
           }
 
@@ -306,7 +394,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       meterLalu: rec.meterLalu,
       meterKini: rec.meterKini,
       pemakaian: rec.pemakaian,
-      tarif: settings.tarifDefault,
+      tarif: Number(rec.tarif) > 0 ? Number(rec.tarif) : settings.tarifDefault,
       biayaAir: rec.biayaAir,
       tunggakanLalu: rec.tunggakanLalu,
       totalTagihan: rec.totalTagihan,
@@ -445,7 +533,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                         `Yakin ingin membatalkan status pencatatan untuk ${activeCustomer?.nama}? Angka meter akan kembali ke meter lalu.`,
                         () => {
                           onResetMeter(selectedCustomerId, 'Dibatalkan dari Form Cepat');
-                          if (onShowToast) onShowToast(`Catatan meter untuk ${activeCustomer?.nama} telah direset.`, 'info');
                         },
                         'Ya, Reset'
                       );
@@ -497,7 +584,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
               <span>
-                <strong>Pemakaian tinggi ({pemakaian} m³).</strong> Periksa ulang digit angka meter sebelum menyimpan.
+                <strong>Pemakaian tinggi ({pemakaian} m³, batas wajar {batasLonjakan} m³).</strong> Periksa ulang digit angka meter; konfirmasi ulang akan diminta saat menyimpan.
               </span>
             </div>
           )}
@@ -583,23 +670,35 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 <span className="text-[11px] text-slate-500">Opsional</span>
               </div>
 
-              {isSafeImageSrc(fotoMeter) ? (
+              {isSafeMeterPhotoRef(fotoMeter) ? (
                 <div className="w-full bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between p-2">
                   <div
                     className="flex items-center gap-2.5 cursor-pointer"
                     onClick={() => {
-                      const safe = isSafeImageSrc(fotoMeter);
+                      const safe = isSafeMeterPhotoRef(fotoMeter);
                       if (safe) setActivePhotoModal(safe);
                     }}
                   >
-                    <img
-                      src={isSafeImageSrc(fotoMeter)}
-                      alt="Foto Meter"
-                      className="w-11 h-11 rounded-lg object-cover border border-slate-700"
-                    />
+                    {isLoadingThumb ? (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                        <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                      </div>
+                    ) : resolvedThumbSrc ? (
+                      <img
+                        src={resolvedThumbSrc}
+                        alt="Foto Meter"
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                        <ImageIcon className="w-4 h-4 text-slate-400" />
+                      </div>
+                    )}
                     <div className="text-left">
                       <span className="text-xs font-semibold text-cyan-300 block">Foto Terlampir</span>
-                      <span className="text-[11px] text-slate-400">Klik untuk perbesar</span>
+                      <span className="text-[11px] text-slate-400">
+                        {isLoadingThumb ? 'Memuat foto privat...' : thumbLoadError ? 'Klik untuk coba muat ulang' : 'Klik untuk perbesar'}
+                      </span>
                     </div>
                   </div>
                   <button
@@ -648,7 +747,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between text-slate-400">
-                <span>Tarif Air</span>
+                <span>Tarif Air{isTarifFrozen && tarif !== settings.tarifDefault ? ' (terkunci)' : ''}</span>
                 <span className="font-mono tabular-nums text-slate-200">{formatRupiah(tarif)} / m³</span>
               </div>
               <div className="flex justify-between text-slate-300">
@@ -950,7 +1049,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         onSaveRevision={(id, newKini, newLalu, reason, foto, pet) => {
           onReviseMeter(id, newKini, newLalu, reason, foto, pet);
           if (selectedCustomerId === id) {
-            setFotoMeter(foto === '' ? undefined : isSafeImageSrc(foto));
+            setFotoMeter(foto === '' ? undefined : isSafeMeterPhotoRef(foto));
             setPhotoRemoved(false);
             setInputMeterKini(String(newKini));
           }
@@ -962,6 +1061,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
           setTimeout(() => setSaveSuccessMsg(''), 4500);
         }}
+        webAppUrl={webAppUrl}
+        authToken={authToken}
       />
 
       {/* Modal Log Revisi Data */}
@@ -987,12 +1088,26 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <Camera className="w-4 h-4 text-cyan-400" />
               <span>Bukti Fisik Angka Meter</span>
             </h4>
-            <div className="rounded-xl overflow-hidden bg-black flex items-center justify-center max-h-[70vh]">
-              <img
-                src={isSafeImageSrc(activePhotoModal) || ''}
-                alt="Bukti Meteran"
-                className="w-full h-auto object-contain max-h-[70vh]"
-              />
+            <div className="rounded-xl overflow-hidden bg-black flex items-center justify-center min-h-[200px] max-h-[70vh]">
+              {isLoadingModalPhoto ? (
+                <div className="flex flex-col items-center gap-2 text-slate-300 text-xs py-12">
+                  <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
+                  <span>Memuat foto dari server...</span>
+                </div>
+              ) : modalPhotoError ? (
+                <div className="text-center px-6 py-10 space-y-1.5">
+                  <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
+                  <p className="text-xs text-amber-300">{modalPhotoError}</p>
+                </div>
+              ) : resolvedModalSrc ? (
+                <img
+                  src={resolvedModalSrc}
+                  alt="Bukti Meteran"
+                  className="w-full h-auto object-contain max-h-[70vh]"
+                />
+              ) : (
+                <p className="text-xs text-slate-400 py-10">Foto tidak tersedia.</p>
+              )}
             </div>
           </div>
         </div>

@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { AppUser, AuthSessionUser } from '../types';
 import {
+  MIN_PASSWORD_LENGTH,
   hashPasswordSha256,
   normalizeUserRole,
   stripUserSecrets,
+  validateNewPassword,
   verifyLocalUserPassword
 } from '../utils/auth';
 import { ThemeSwitcher } from './ThemeSwitcher';
@@ -92,8 +94,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setErrorMessage('Username minimal 3 karakter dan tidak boleh mengandung spasi.');
       return;
     }
-    if (password.length < 6) {
-      setErrorMessage('Password minimal 6 karakter.');
+    const pwCheck = validateNewPassword(password, cleanUser);
+    if (!pwCheck.ok) {
+      setErrorMessage(pwCheck.message);
       return;
     }
     if (password !== confirmPassword) {
@@ -162,25 +165,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
           return;
         }
 
-        setErrorMessage((data && data.message) || 'Username atau password tidak sesuai.');
+        setErrorMessage((data && data.message) || 'Username atau password salah.');
         setIsSubmitting(false);
         return;
       } catch {
-        const targetLocal = localUsers.find(
-          (u) => u.username.trim().toLowerCase() === cleanUser.toLowerCase()
-        );
-        if (targetLocal && !targetLocal.passwordHash) {
-          setErrorMessage('Perangkat sedang offline dan akun ini belum pernah login online di perangkat ini. Hubungkan ke internet untuk login pertama kali.');
-          setIsSubmitting(false);
-          return;
-        }
         const localMatch = await authenticateLocally(cleanUser, password);
         if (localMatch) {
           onLoginSuccess(localMatch);
           setIsSubmitting(false);
           return;
         }
-        setErrorMessage('Gagal terhubung ke server dan kredensial lokal tidak cocok.');
+        setErrorMessage('Gagal terhubung ke server. Username atau password salah, atau akun belum pernah login online di perangkat ini.');
         setIsSubmitting(false);
         return;
       }
@@ -190,7 +185,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     if (localMatch) {
       onLoginSuccess(localMatch);
     } else {
-      setErrorMessage('Username atau password salah. Silakan periksa kembali.');
+      setErrorMessage('Username atau password salah.');
     }
     setIsSubmitting(false);
   };
@@ -340,7 +335,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setPassword(e.target.value);
                     if (errorMessage) setErrorMessage('');
                   }}
-                  placeholder="Minimal 6 karakter"
+                  minLength={MIN_PASSWORD_LENGTH}
+                  placeholder={`Minimal ${MIN_PASSWORD_LENGTH} karakter, beda dari username`}
                   className="w-full min-h-12 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-12 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                   required
                 />

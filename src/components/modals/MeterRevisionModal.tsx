@@ -7,10 +7,13 @@ import {
   History,
   Save,
   ShieldAlert,
-  Edit3
+  Edit3,
+  Loader2,
+  Image as ImageIcon
 } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings } from '../../types';
-import { formatRupiah, formatNumber, isSafeImageSrc } from '../../utils/formatters';
+import { formatRupiah, formatNumber, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef } from '../../utils/formatters';
+import { fetchPrivateMeterPhoto, estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
 
 interface MeterRevisionModalProps {
   isOpen: boolean;
@@ -27,6 +30,8 @@ interface MeterRevisionModalProps {
     petugas?: string
   ) => void;
   onResetRecord: (id: string, reason: string) => void;
+  webAppUrl?: string;
+  authToken?: string;
 }
 
 const COMMON_REASONS = [
@@ -44,14 +49,20 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   record,
   settings,
   onSaveRevision,
-  onResetRecord
+  onResetRecord,
+  webAppUrl,
+  authToken
 }) => {
   const [meterKini, setMeterKini] = useState<string>(record?.meterKini !== undefined ? String(record.meterKini) : '');
   const [meterLalu, setMeterLalu] = useState<string>(record?.meterLalu !== undefined ? String(record.meterLalu) : '');
   const [isEditMeterLalu, setIsEditMeterLalu] = useState(false);
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
+    () => isSafeMeterPhotoRef(record?.fotoMeter) || isSafeMeterPhotoRef(record?.fotoUrl)
+  );
+  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | undefined>(
     () => isSafeImageSrc(record?.fotoMeter) || isSafeImageSrc(record?.fotoUrl)
   );
+  const [isLoadingThumb, setIsLoadingThumb] = useState(false);
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [photoErrorMsg, setPhotoErrorMsg] = useState<string | null>(null);
   const [reason, setReason] = useState<string>('Salah ketik angka meter');
@@ -67,15 +78,42 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setMeterKini(String(record.meterKini));
       setMeterLalu(String(record.meterLalu));
       setIsEditMeterLalu(false);
-      setFotoMeter(isSafeImageSrc(record.fotoMeter) || isSafeImageSrc(record.fotoUrl));
+      setFotoMeter(isSafeMeterPhotoRef(record.fotoMeter) || isSafeMeterPhotoRef(record.fotoUrl));
       setPhotoRemoved(false);
       setPhotoErrorMsg(null);
       setReason('Salah ketik angka meter');
       setCustomReason('');
       setIsResetConfirmOpen(false);
+      setResetReason('Salah input data pelanggan');
       setErrorMsg(null);
     }
   }, [isOpen, record]);
+
+  useEffect(() => {
+    if (!isOpen || !fotoMeter) {
+      setResolvedThumbSrc(undefined);
+      setIsLoadingThumb(false);
+      return;
+    }
+    if (!isDrivePhotoRef(fotoMeter)) {
+      setResolvedThumbSrc(isSafeImageSrc(fotoMeter));
+      setIsLoadingThumb(false);
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingThumb(true);
+    setResolvedThumbSrc(undefined);
+    fetchPrivateMeterPhoto(fotoMeter, webAppUrl, authToken, controller.signal)
+      .then((dataUrl) => {
+        setResolvedThumbSrc(dataUrl);
+        setIsLoadingThumb(false);
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        setIsLoadingThumb(false);
+      });
+    return () => controller.abort();
+  }, [isOpen, fotoMeter, webAppUrl, authToken]);
 
   if (!isOpen || !record) return null;
 
@@ -87,7 +125,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const diffPemakaian = newPemakaian - oldPemakaian;
 
   const oldBiayaAir = record.biayaAir || 0;
-  const newBiayaAir = newPemakaian * settings.tarifDefault;
+  const rowTarif = Number(record.tarif) > 0 ? Number(record.tarif) : settings.tarifDefault;
+  const newBiayaAir = newPemakaian * rowTarif;
 
   const tunggakanLalu = record.tunggakanLalu || 0;
   const newTotalTagihan = newBiayaAir + tunggakanLalu;
@@ -96,10 +135,14 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const newStatus = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
 
   // Warnings
-  const isNegative = numMeterKini < numMeterLalu;
-  const isSpike = newPemakaian > 40;
+  const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
+  const isNegative = numMeterLalu < 0 || numMeterKini < numMeterLalu;
+  const isSpike = newPemakaian > batasLonjakan;
+  const isOverpaid = terbayar > newTotalTagihan;
+  const isResetOverpaid = terbayar > tunggakanLalu;
 
-  const finalReason = reason === 'Lainnya' ? customReason.trim() || 'Koreksi data' : reason;
+  const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
+  const trimmedResetReason = resetReason.trim();
 
   // Photo handlers
   const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -178,6 +221,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
             return;
           }
+          if (estimateBase64Bytes(compressed) > MAX_METER_PHOTO_BYTES) {
+            reportPhotoError('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.');
+            return;
+          }
           setFotoMeter(compressed);
           setPhotoRemoved(false);
           setPhotoErrorMsg(null);
@@ -194,12 +241,20 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (numMeterLalu < 0) {
+      setErrorMsg('Angka Meter Lalu tidak boleh negatif.');
+      return;
+    }
     if (isNegative) {
       setErrorMsg(`Angka Meter Kini (${numMeterKini}) tidak boleh lebih kecil dari Meter Lalu (${numMeterLalu})!`);
       return;
     }
-    if (!finalReason) {
-      setErrorMsg('Harap pilih atau tuliskan alasan revisi.');
+    if (isOverpaid) {
+      setErrorMsg(`Total tagihan baru (${formatRupiah(newTotalTagihan)}) lebih kecil dari jumlah yang sudah dibayar (${formatRupiah(terbayar)}). Batalkan atau revisi pembayaran terkait terlebih dahulu.`);
+      return;
+    }
+    if (finalReason.length < 5) {
+      setErrorMsg('Alasan revisi wajib diisi minimal 5 karakter.');
       return;
     }
 
@@ -215,7 +270,16 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   };
 
   const handleConfirmReset = () => {
-    onResetRecord(record.id, resetReason);
+    setErrorMsg(null);
+    if (isResetOverpaid) {
+      setErrorMsg(`Sudah ada pembayaran ${formatRupiah(terbayar)} yang melebihi tunggakan awal ${formatRupiah(tunggakanLalu)}. Batalkan atau revisi pembayaran terkait terlebih dahulu.`);
+      return;
+    }
+    if (trimmedResetReason.length < 5) {
+      setErrorMsg('Alasan pembatalan catatan meter wajib diisi minimal 5 karakter.');
+      return;
+    }
+    onResetRecord(record.id, trimmedResetReason);
     setIsResetConfirmOpen(false);
     onClose();
   };
@@ -275,9 +339,21 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             <div className="p-3 bg-amber-500/15 border border-amber-500/40 rounded-xl text-xs text-amber-300 flex items-start gap-2.5">
               <ShieldAlert className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
               <div>
-                <strong className="block font-bold">⚠️ Perhatian: Pemakaian Tinggi ({newPemakaian} m³)</strong>
+                <strong className="block font-bold">⚠️ Perhatian: Pemakaian Tinggi ({newPemakaian} m³, batas wajar {batasLonjakan} m³)</strong>
                 <span>
-                  Pemakaian terhitung tinggi. Mohon teliti kembali apakah ada kelebihan angka 0 atau salah lihat angka meteran sebelum menyimpan.
+                  Pemakaian terhitung tinggi. Mohon teliti kembali angka meteran; konfirmasi ulang akan diminta sebelum menyimpan.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {isOverpaid && (
+            <div className="p-3 bg-rose-500/15 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 shrink-0 text-rose-400 mt-0.5" />
+              <div>
+                <strong className="block font-bold">Pembayaran Sudah Melebihi Tagihan Baru</strong>
+                <span>
+                  Pelanggan sudah membayar {formatRupiah(terbayar)}, lebih besar dari total tagihan baru {formatRupiah(newTotalTagihan)}. Batalkan atau revisi pembayaran terkait terlebih dahulu agar kredit bayar tidak hilang.
                 </span>
               </div>
             </div>
@@ -287,9 +363,9 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             <div className="p-3 bg-rose-500/15 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex items-start gap-2.5">
               <AlertTriangle className="w-5 h-5 shrink-0 text-rose-400 mt-0.5" />
               <div>
-                <strong className="block font-bold">❌ Error: Meter Kini Lebih Kecil Dari Meter Lalu!</strong>
+                <strong className="block font-bold">❌ Error: Angka Meter Tidak Valid!</strong>
                 <span>
-                  Meter kini ({numMeterKini}) tidak boleh kurang dari meter lalu ({numMeterLalu}). Jika meteran fisik baru diganti atau direset, sesuaikan meter lalu terlebih dahulu.
+                  Meter lalu tidak boleh negatif dan meter kini ({numMeterKini}) tidak boleh kurang dari meter lalu ({numMeterLalu}).
                 </span>
               </div>
             </div>
@@ -472,15 +548,27 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               )}
             </div>
 
-            {isSafeImageSrc(fotoMeter) ? (
+            {isSafeMeterPhotoRef(fotoMeter) ? (
               <div className="flex items-center gap-3">
-                <img
-                  src={isSafeImageSrc(fotoMeter)}
-                  alt="Bukti Meter"
-                  className="w-16 h-16 rounded-xl object-cover border border-slate-600"
-                />
+                {isLoadingThumb ? (
+                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
+                  </div>
+                ) : resolvedThumbSrc ? (
+                  <img
+                    src={resolvedThumbSrc}
+                    alt="Bukti Meter"
+                    className="w-16 h-16 rounded-xl object-cover border border-slate-600"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center">
+                    <ImageIcon className="w-5 h-5 text-slate-400" />
+                  </div>
+                )}
                 <div className="flex-1">
-                  <span className="text-xs text-slate-300 block font-medium">Foto bukti terlampir</span>
+                  <span className="text-xs text-slate-300 block font-medium">
+                    {isLoadingThumb ? 'Memuat foto privat...' : 'Foto bukti terlampir'}
+                  </span>
                   <label
                     htmlFor="camera-revision"
                     className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
@@ -550,14 +638,24 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             </div>
 
             {reason === 'Lainnya' && (
-              <input
-                type="text"
-                placeholder="Tuliskan alasan koreksi..."
-                value={customReason}
-                onChange={(e) => setCustomReason(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
-                required
-              />
+              <div className="space-y-1">
+                <div className="flex justify-end">
+                  <span className={`text-[10px] font-mono ${finalReason.length >= 5 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                    {finalReason.length}/5 min
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Tuliskan alasan koreksi (min. 5 karakter)..."
+                  value={customReason}
+                  onChange={(e) => {
+                    setCustomReason(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                  required
+                />
+              </div>
             )}
           </div>
 
@@ -607,13 +705,30 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                 </div>
               </div>
 
-              <input
-                type="text"
-                placeholder="Alasan pembatalan catatan..."
-                value={resetReason}
-                onChange={(e) => setResetReason(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
-              />
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-300 font-semibold">Alasan pembatalan (wajib)</span>
+                  <span className={`font-mono ${trimmedResetReason.length >= 5 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                    {trimmedResetReason.length}/5 min
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Alasan pembatalan catatan (min. 5 karakter)..."
+                  value={resetReason}
+                  onChange={(e) => {
+                    setResetReason(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+
+              {isResetOverpaid && (
+                <p className="text-[11px] text-rose-200 bg-rose-950/60 border border-rose-500/50 rounded-lg px-3 py-2">
+                  Pembatalan diblokir: sudah ada pembayaran {formatRupiah(terbayar)} yang melebihi tunggakan awal {formatRupiah(tunggakanLalu)}. Batalkan atau revisi pembayaran terkait terlebih dahulu.
+                </p>
+              )}
 
               <div className="flex items-center gap-2 justify-end">
                 <button
@@ -625,8 +740,9 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={trimmedResetReason.length < 5 || isResetOverpaid}
                   onClick={handleConfirmReset}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white"
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white"
                 >
                   Ya, Batalkan Catatan
                 </button>
@@ -653,7 +769,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isNegative}
+                  disabled={isNegative || isOverpaid || finalReason.length < 5}
                   className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4" />

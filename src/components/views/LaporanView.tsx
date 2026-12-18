@@ -12,7 +12,8 @@ import {
   Calendar,
   Archive,
   History,
-  FolderArchive
+  FolderArchive,
+  Scale
 } from 'lucide-react';
 import {
   ArchivedPeriodReport,
@@ -62,20 +63,22 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isCopiedGroup, setIsCopiedGroup] = useState(false);
 
-  // Build available reports: Active period + archived/reconstructed previous months
+  // Build available reports: Active period + archived/reconstructed previous months (Petugas hanya periode aktif)
   const periodOptions = useMemo(() => {
-    return buildAllPeriodReports(
+    const all = buildAllPeriodReports(
       settings,
       customers,
       meterRecords,
       transactions,
-      archivedReports
+      isAdmin ? archivedReports : []
     );
-  }, [settings, customers, meterRecords, transactions, archivedReports]);
+    return isAdmin ? all : all.filter(p => p.isActive);
+  }, [settings, customers, meterRecords, transactions, archivedReports, isAdmin]);
 
   const selectedReport = useMemo(() => {
+    if (!isAdmin) return periodOptions[0];
     return periodOptions.find(p => p.id === selectedPeriodId) || periodOptions[0];
-  }, [periodOptions, selectedPeriodId]);
+  }, [periodOptions, selectedPeriodId, isAdmin]);
 
   const activeSettings = selectedReport.settings;
   const activeCustomers = selectedReport.customers;
@@ -90,6 +93,14 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const visibleActiveTxs = useMemo(() => {
     return activeTxs.filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode));
   }, [activeTxs]);
+
+  const paymentTxs = useMemo(() => {
+    return visibleActiveTxs.filter(t => String(t.metode || '').trim().toUpperCase() !== 'PENYESUAIAN');
+  }, [visibleActiveTxs]);
+
+  const reconciliationTxs = useMemo(() => {
+    return visibleActiveTxs.filter(t => String(t.metode || '').trim().toUpperCase() === 'PENYESUAIAN');
+  }, [visibleActiveTxs]);
 
   const sourceLabel =
     selectedReport.source === 'active'
@@ -106,7 +117,9 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const totalTunggakanLalu = activeMeters.reduce((acc, m) => acc + (m.tunggakanLalu || 0), 0);
   const totalTagihan = activeMeters.reduce((acc, m) => acc + Math.max(0, m.totalTagihan || 0), 0);
   const totalTerbayar = activeMeters.reduce((acc, m) => acc + Math.max(0, m.terbayar || 0), 0);
-  const totalKasMasuk = visibleActiveTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+  const totalPembayaranMasuk = paymentTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+  const totalPenyesuaianKas = reconciliationTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+  const totalKasMasuk = totalPembayaranMasuk + totalPenyesuaianKas;
   const totalSisaPiutang = activeMeters.reduce((acc, m) => {
     const cust = activeCustomers.find(c => c.id === m.id);
     const sisa = cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0);
@@ -125,6 +138,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
 
   // Export Excel for selected period (includes Laporan Rekap + Transaksi Pembayaran sheets)
   const handleExportExcel = async () => {
+    if (!isAdmin) return;
     const recordsToExport =
       searchTerm.trim() || statusFilter !== 'ALL' ? filteredRecords : activeMeters;
     const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
@@ -144,6 +158,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
 
   // Export ALL periods into 1 consolidated multi-sheet Excel workbook
   const handleExportAllExcel = async () => {
+    if (!isAdmin) return;
     const { exportAllPeriodsToExcel } = await import('../../utils/sheetGenerator');
     exportAllPeriodsToExcel(
       settings.namaUsaha,
@@ -174,6 +189,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   };
 
   const handleDownloadPDF = async () => {
+    if (!isAdmin) return;
     const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
     exportLaporanToPDF(
       activeSettings,
@@ -190,6 +206,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   };
 
   const handleCopyGroupWhatsApp = () => {
+    if (!isAdmin) return;
     const text = generateGroupSummaryWhatsApp(
       activeCustomers.map(c => ({
         nama: c.nama,
@@ -204,6 +221,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   };
 
   const handleShareGroupWhatsApp = () => {
+    if (!isAdmin) return;
     const text = generateGroupSummaryWhatsApp(
       activeCustomers.map(c => ({
         nama: c.nama,
@@ -234,7 +252,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
             <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>
-              Rekapitulasi tagihan, pemakaian air, dan kas masuk periode{' '}
+              {isAdmin ? 'Rekapitulasi tagihan, pemakaian air, dan kas masuk periode ' : 'Ringkasan tagihan warga dan pembayaran Anda periode '}
               <strong className="text-white">{displayPeriode}</strong>.
             </span>
           </p>
@@ -303,7 +321,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
             <Calendar className="w-4 h-4 text-cyan-400 shrink-0" />
-            <span>Pilih Periode Laporan (Bulan Aktif & Bulan Sebelumnya):</span>
+            <span>{isAdmin ? 'Pilih Periode Laporan (Bulan Aktif & Bulan Sebelumnya):' : 'Periode Laporan Aktif:'}</span>
           </div>
           {isAdmin && (
             <div className="flex flex-wrap items-center gap-2">
@@ -431,6 +449,16 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             <span className="text-lg font-bold font-mono text-emerald-400 block mt-1">
               {formatRupiah(totalKasMasuk)}
             </span>
+            {totalPenyesuaianKas !== 0 && (
+              <span className="text-[10px] text-slate-400 block mt-0.5 leading-tight">
+                Bayar: {formatRupiah(totalPembayaranMasuk)} · Penyesuaian:{' '}
+                <span className={totalPenyesuaianKas > 0 ? 'text-emerald-300' : 'text-amber-300'}>
+                  {totalPenyesuaianKas > 0
+                    ? `+${formatRupiah(totalPenyesuaianKas)}`
+                    : `-${formatRupiah(Math.abs(totalPenyesuaianKas))}`}
+                </span>
+              </span>
+            )}
           </div>
           <div className="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Sisa Piutang</span>
@@ -450,7 +478,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <div className="bg-slate-800/80 border border-amber-500/30 p-3 rounded-xl">
             <span className="text-[10px] text-amber-400 uppercase tracking-wider block">Akses Petugas</span>
             <span className="text-xs text-slate-300 block mt-1.5">
-              Ringkasan total kas &amp; piutang usaha hanya ditampilkan untuk Admin. Anda tetap dapat melihat tagihan per warga pada tabel di bawah.
+              Ringkasan total kas &amp; piutang usaha hanya ditampilkan untuk Admin. Daftar transaksi di bawah hanya menampilkan pembayaran yang Anda proses pada periode aktif.
             </span>
           </div>
         </div>
@@ -598,11 +626,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-emerald-400 shrink-0" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Rincian Transaksi Pembayaran Masuk — {displayPeriode}
+              {isAdmin ? 'Rincian Transaksi Pembayaran Masuk' : 'Rincian Transaksi Pembayaran Anda'} — {displayPeriode}
             </h3>
           </div>
           <span className="text-xs font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
-            {visibleActiveTxs.length} Transaksi{isAdmin ? ` (${formatRupiah(totalKasMasuk)})` : ''}
+            {paymentTxs.length} Transaksi{isAdmin ? ` (${formatRupiah(totalPembayaranMasuk)})` : ''}
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -614,18 +642,20 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 <th className="py-2.5 px-3 whitespace-nowrap">Pelanggan</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Jumlah Bayar</th>
                 <th className="py-2.5 px-3 text-center whitespace-nowrap">Metode</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Kasir & Keterangan</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Kasir &amp; Keterangan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700/50">
-              {visibleActiveTxs.length === 0 ? (
+              {paymentTxs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
-                    Belum ada transaksi pembayaran masuk tercatat pada periode {displayPeriode}.
+                    {isAdmin
+                      ? `Belum ada transaksi pembayaran masuk tercatat pada periode ${displayPeriode}.`
+                      : `Belum ada transaksi pembayaran atas akun Anda pada periode ${displayPeriode}.`}
                   </td>
                 </tr>
               ) : (
-                visibleActiveTxs.map(t => (
+                paymentTxs.map(t => (
                   <tr key={t.noTransaksi} className="hover:bg-slate-700/20">
                     <td className="py-2.5 px-3 font-mono text-cyan-300">{t.noTransaksi}</td>
                     <td className="py-2.5 px-3 font-mono text-slate-400">{formatTanggal(t.tanggal)}</td>
@@ -651,8 +681,77 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         </div>
       </div>
 
+      {/* Penyesuaian Rekonsiliasi Kas (Khusus Admin, terpisah dari Pembayaran Pelanggan) */}
+      {isAdmin && reconciliationTxs.length > 0 && (
+        <div className="bg-slate-900 border border-amber-500/40 rounded-xl overflow-hidden shadow-lg">
+          <div className="px-4 py-3 bg-amber-950/30 border-b border-amber-500/30 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Scale className="w-4 h-4 text-amber-400 shrink-0" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                Penyesuaian Rekonsiliasi Kas — {displayPeriode}
+              </h3>
+            </div>
+            <span className={`text-xs font-mono tabular-nums font-bold whitespace-nowrap ${
+              totalPenyesuaianKas > 0 ? 'text-emerald-400' : totalPenyesuaianKas < 0 ? 'text-rose-400' : 'text-slate-300'
+            }`}>
+              {reconciliationTxs.length} Penyesuaian
+              {isAdmin
+                ? ` (${totalPenyesuaianKas > 0 ? '+' : totalPenyesuaianKas < 0 ? '-' : ''}${formatRupiah(Math.abs(totalPenyesuaianKas))})`
+                : ''}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-200">
+              <thead className="bg-slate-950/40 text-slate-400 font-bold uppercase border-b border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-3 whitespace-nowrap">No Transaksi</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Jumlah Penyesuaian</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Petugas</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Kategori &amp; Keterangan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700/50">
+                {reconciliationTxs.map(t => {
+                  const amt = Number(t.jumlahBayar) || 0;
+                  return (
+                    <tr key={t.noTransaksi} className="hover:bg-amber-500/5">
+                      <td className="py-2.5 px-3 font-mono text-amber-300">{t.noTransaksi}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-400">{formatTanggal(t.tanggal)}</td>
+                      <td className={`py-2.5 px-3 text-right font-mono font-bold ${amt >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {amt > 0 ? `+${formatRupiah(amt)}` : amt < 0 ? `-${formatRupiah(Math.abs(amt))}` : formatRupiah(0)}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-200">{t.kasir}</td>
+                      <td className="py-2.5 px-3 text-slate-300">{t.keterangan || '-'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {isAdmin && (
+            <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-400">
+                Total Penyesuaian:{' '}
+                <strong className={`font-mono ${totalPenyesuaianKas >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {totalPenyesuaianKas > 0
+                    ? `+${formatRupiah(totalPenyesuaianKas)}`
+                    : totalPenyesuaianKas < 0
+                    ? `-${formatRupiah(Math.abs(totalPenyesuaianKas))}`
+                    : formatRupiah(0)}
+                </strong>
+              </span>
+              <span className="text-slate-200 font-semibold">
+                Total Kas Bersih (Pembayaran + Penyesuaian):{' '}
+                <strong className="font-mono text-emerald-400">{formatRupiah(totalKasMasuk)}</strong>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Modal Preview Cetak A4 / Download PDF */}
-      {isPrintModalOpen && (
+      {isAdmin && isPrintModalOpen && (
         <ReportPrintModal
           settings={activeSettings}
           customers={activeCustomers}

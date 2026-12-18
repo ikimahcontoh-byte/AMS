@@ -8,7 +8,8 @@ import {
   Receipt
 } from 'lucide-react';
 import { PaymentTransaction, SystemSettings } from '../../types';
-import { formatRupiah, formatNumber } from '../../utils/formatters';
+import { formatRupiah, formatNumber, formatPeriode } from '../../utils/formatters';
+import { getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
 
 interface PaymentRevisionModalProps {
   isOpen: boolean;
@@ -21,9 +22,10 @@ interface PaymentRevisionModalProps {
     newMetode: string,
     newKasir: string,
     newKeterangan: string,
-    reason: string
+    reason: string,
+    allowClosedPeriod?: boolean
   ) => void;
-  onCancelTransaction: (noTransaksi: string, reason: string) => void;
+  onCancelTransaction: (noTransaksi: string, reason: string, allowClosedPeriod?: boolean) => void;
 }
 
 const COMMON_PAYMENT_REASONS = [
@@ -39,6 +41,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   isOpen,
   onClose,
   transaction,
+  settings,
   onSaveRevision,
   onCancelTransaction
 }) => {
@@ -54,36 +57,54 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   // Cancel / Void state
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('Input ganda / salah input pelanggan');
+  const [allowClosedPeriod, setAllowClosedPeriod] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen && transaction) {
       setJumlahBayar(transaction.jumlahBayar > 0 ? String(transaction.jumlahBayar) : '');
-      setMetode(transaction.metode);
+      setMetode(transaction.metode === 'Transfer' ? 'Transfer' : 'Tunai');
       setKasir(transaction.kasir);
       setKeterangan(transaction.keterangan);
       setReason('Salah ketik nominal bayar');
       setCustomReason('');
       setIsCancelConfirmOpen(false);
       setCancelReason('Input ganda / salah input pelanggan');
+      setAllowClosedPeriod(false);
       setErrorMsg(null);
     }
   }, [isOpen, transaction]);
 
   if (!isOpen || !transaction) return null;
 
+  const txMonthKey = getTxMonthKey(transaction);
+  const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+  const isClosedPeriod = Boolean(txMonthKey && activeMonthKey && txMonthKey < activeMonthKey);
+  const minReasonLen = isClosedPeriod ? 15 : 5;
+
   const oldBayar = Number(transaction.jumlahBayar) || 0;
   const maxBayar = Math.max(0, Number(transaction.totalTagihan) || 0);
   const numBayar = Number(jumlahBayar) || 0;
   const selisih = numBayar - oldBayar;
   const isOverTagihan = numBayar > maxBayar;
-  const isSaveDisabled = Boolean(transaction.isCancelled) || !Number.isFinite(numBayar) || numBayar <= 0 || isOverTagihan;
 
   // New remaining balance for this transaction's context
   const newSisaTunggakan = Math.max(0, maxBayar - numBayar);
   const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
 
-  const finalReason = reason === 'Lainnya' ? customReason.trim() || 'Koreksi pembayaran' : reason;
+  const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
+  const trimmedCancelReason = cancelReason.trim();
+  const isSaveDisabled =
+    Boolean(transaction.isCancelled) ||
+    !Number.isFinite(numBayar) ||
+    numBayar <= 0 ||
+    isOverTagihan ||
+    finalReason.length < minReasonLen ||
+    (isClosedPeriod && !allowClosedPeriod);
+  const isCancelDisabled =
+    Boolean(transaction.isCancelled) ||
+    trimmedCancelReason.length < minReasonLen ||
+    (isClosedPeriod && !allowClosedPeriod);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,8 +121,16 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       setErrorMsg(`Jumlah bayar (${formatRupiah(numBayar)}) tidak boleh melebihi total tagihan transaksi (${formatRupiah(maxBayar)}).`);
       return;
     }
-    if (!finalReason) {
-      setErrorMsg('Harap pilih atau isi alasan revisi.');
+    if (finalReason.length < minReasonLen) {
+      setErrorMsg(
+        isClosedPeriod
+          ? `Transaksi berada pada periode tertutup (${txMonthKey}). Alasan revisi wajib minimal 15 karakter.`
+          : 'Alasan revisi pembayaran wajib diisi minimal 5 karakter.'
+      );
+      return;
+    }
+    if (isClosedPeriod && !allowClosedPeriod) {
+      setErrorMsg(`Centang persetujuan perubahan periode tertutup (${txMonthKey}) sebelum menyimpan.`);
       return;
     }
 
@@ -111,13 +140,31 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       metode,
       kasir,
       keterangan,
-      finalReason
+      finalReason,
+      isClosedPeriod ? allowClosedPeriod : false
     );
     onClose();
   };
 
   const handleConfirmCancel = () => {
-    onCancelTransaction(transaction.noTransaksi, cancelReason);
+    setErrorMsg(null);
+    if (trimmedCancelReason.length < minReasonLen) {
+      setErrorMsg(
+        isClosedPeriod
+          ? `Transaksi berada pada periode tertutup (${txMonthKey}). Alasan pembatalan wajib minimal 15 karakter.`
+          : 'Alasan pembatalan transaksi wajib diisi minimal 5 karakter.'
+      );
+      return;
+    }
+    if (isClosedPeriod && !allowClosedPeriod) {
+      setErrorMsg(`Centang persetujuan pembatalan periode tertutup (${txMonthKey}) sebelum melanjutkan.`);
+      return;
+    }
+    onCancelTransaction(
+      transaction.noTransaksi,
+      trimmedCancelReason,
+      isClosedPeriod ? allowClosedPeriod : false
+    );
     setIsCancelConfirmOpen(false);
     onClose();
   };
@@ -321,17 +368,25 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             />
           </div>
 
-                    {/* Alasan Revisi */}
+          {/* Alasan Revisi */}
           <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-300">
-              Alasan Koreksi Transaksi *
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-300">
+                Alasan Koreksi Transaksi *
+              </label>
+              <span className={`text-[10px] font-mono ${finalReason.length >= minReasonLen ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {finalReason.length}/{minReasonLen} min
+              </span>
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {COMMON_PAYMENT_REASONS.map((r) => (
                 <button
                   key={r}
                   type="button"
-                  onClick={() => setReason(r)}
+                  onClick={() => {
+                    setReason(r);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
                   className={`text-[11px] px-2.5 py-1 rounded-lg transition-colors border ${
                     reason === r
                       ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-semibold'
@@ -343,7 +398,10 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               ))}
               <button
                 type="button"
-                onClick={() => setReason('Lainnya')}
+                onClick={() => {
+                  setReason('Lainnya');
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 className={`text-[11px] px-2.5 py-1 rounded-lg transition-colors border ${
                   reason === 'Lainnya'
                     ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-semibold'
@@ -357,14 +415,42 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             {reason === 'Lainnya' && (
               <input
                 type="text"
-                placeholder="Tulis alasan revisi pembayaran..."
+                placeholder={`Tulis alasan revisi pembayaran (min. ${minReasonLen} karakter)...`}
                 value={customReason}
-                onChange={(e) => setCustomReason(e.target.value)}
+                onChange={(e) => {
+                  setCustomReason(e.target.value);
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
                 required
               />
             )}
           </div>
+
+          {isClosedPeriod && (
+            <div className="p-3 bg-amber-500/15 border border-amber-500/50 rounded-xl space-y-2 text-xs text-amber-200">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span className="font-semibold">
+                  Peringatan: Transaksi ini termasuk periode tertutup ({txMonthKey}).
+                </span>
+              </div>
+              <label className="flex items-start gap-2 text-[11px] text-amber-100 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allowClosedPeriod}
+                  onChange={(e) => {
+                    setAllowClosedPeriod(e.target.checked);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="mt-0.5 accent-amber-500"
+                />
+                <span>
+                  Saya memahami transaksi ini berada pada periode tertutup ({txMonthKey}) dan tetap ingin mengubah/membatalkannya (wajib alasan min. 15 karakter).
+                </span>
+              </label>
+            </div>
+          )}
 
           {/* Confirmation Box for Cancelling / Voiding Payment */}
           {isCancelConfirmOpen ? (
@@ -379,14 +465,25 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                 </div>
               </div>
 
-              <input
-                type="text"
-                placeholder="Alasan pembatalan transaksi (wajib)..."
-                value={cancelReason}
-                onChange={(e) => setCancelReason(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
-                required
-              />
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-300 font-semibold">Alasan pembatalan (wajib)</span>
+                  <span className={`font-mono ${trimmedCancelReason.length >= minReasonLen ? 'text-emerald-400' : 'text-amber-300'}`}>
+                    {trimmedCancelReason.length}/{minReasonLen} min
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  placeholder={`Alasan pembatalan transaksi (min. ${minReasonLen} karakter)...`}
+                  value={cancelReason}
+                  onChange={(e) => {
+                    setCancelReason(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                  required
+                />
+              </div>
 
               <div className="flex items-center gap-2 justify-end">
                 <button
@@ -398,8 +495,9 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={isCancelDisabled}
                   onClick={handleConfirmCancel}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white flex items-center gap-1.5"
                 >
                   <Ban className="w-3.5 h-3.5" />
                   <span>Ya, Batalkan Transaksi</span>

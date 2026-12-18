@@ -12,7 +12,8 @@ import {
   CheckCircle2,
   Clock,
   Filter,
-  Scale
+  Scale,
+  AlertTriangle
 } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
@@ -31,9 +32,10 @@ interface RiwayatPembayaranViewProps {
     newMetode: string,
     newKasir: string,
     newKeterangan: string,
-    reason: string
+    reason: string,
+    allowClosedPeriod?: boolean
   ) => void;
-  onCancelPayment: (noTransaksi: string, reason: string) => void;
+  onCancelPayment: (noTransaksi: string, reason: string, allowClosedPeriod?: boolean) => void;
   onOpenReconciliation?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
@@ -67,6 +69,8 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
   // Quick cancel prompt state
   const [cancelPromptTx, setCancelPromptTx] = useState<PaymentTransaction | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [cancelAllowClosed, setCancelAllowClosed] = useState(false);
+  const [cancelError, setCancelError] = useState('');
 
   const availableMonths = useMemo(() => {
     const keys = new Set<string>();
@@ -128,15 +132,41 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
     setIsRevisionModalOpen(true);
   };
 
+  const cancelTxMonthKey = cancelPromptTx ? getTxMonthKey(cancelPromptTx) : null;
+  const cancelIsClosedPeriod = Boolean(cancelTxMonthKey && activeMonthKey && cancelTxMonthKey < activeMonthKey);
+  const cancelMinLen = cancelIsClosedPeriod ? 15 : 5;
+  const trimmedCancelInput = cancelReasonInput.trim();
+  const isQuickCancelDisabled =
+    trimmedCancelInput.length < cancelMinLen || (cancelIsClosedPeriod && !cancelAllowClosed);
+
   const handleOpenCancelPrompt = (t: PaymentTransaction) => {
     setCancelPromptTx(t);
     setCancelReasonInput('Salah input transaksi kasir');
+    setCancelAllowClosed(false);
+    setCancelError('');
   };
 
   const handleConfirmCancelPrompt = () => {
     if (!cancelPromptTx) return;
-    onCancelPayment(cancelPromptTx.noTransaksi, cancelReasonInput || 'Dibatalkan kasir');
+    if (trimmedCancelInput.length < cancelMinLen) {
+      setCancelError(
+        cancelIsClosedPeriod
+          ? `Transaksi pada periode tertutup (${cancelTxMonthKey}) wajib alasan minimal 15 karakter.`
+          : 'Alasan pembatalan wajib diisi minimal 5 karakter.'
+      );
+      return;
+    }
+    if (cancelIsClosedPeriod && !cancelAllowClosed) {
+      setCancelError(`Centang persetujuan pembatalan periode tertutup (${cancelTxMonthKey}) terlebih dahulu.`);
+      return;
+    }
+    onCancelPayment(
+      cancelPromptTx.noTransaksi,
+      trimmedCancelInput,
+      cancelIsClosedPeriod ? cancelAllowClosed : false
+    );
     setCancelPromptTx(null);
+    setCancelError('');
   };
 
   const handleSendWA = (t: PaymentTransaction) => {
@@ -491,32 +521,74 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
               Tagihan pelanggan akan otomatis dikembalikan ke saldo semula.
             </p>
 
+            {cancelError && (
+              <div className="p-2.5 bg-rose-500/15 border border-rose-500/40 rounded-xl text-[11px] text-rose-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{cancelError}</span>
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Alasan Pembatalan Transaksi *
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Alasan Pembatalan Transaksi *
+                </label>
+                <span className={`text-[10px] font-mono ${trimmedCancelInput.length >= cancelMinLen ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {trimmedCancelInput.length}/{cancelMinLen} min
+                </span>
+              </div>
               <input
                 type="text"
                 value={cancelReasonInput}
-                onChange={(e) => setCancelReasonInput(e.target.value)}
-                placeholder="Contoh: Salah input jumlah, salah pelanggan..."
+                onChange={(e) => {
+                  setCancelReasonInput(e.target.value);
+                  if (cancelError) setCancelError('');
+                }}
+                placeholder={`Contoh: Salah input jumlah (min. ${cancelMinLen} karakter)...`}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
                 required
               />
             </div>
 
+            {cancelIsClosedPeriod && (
+              <div className="p-3 bg-amber-500/15 border border-amber-500/50 rounded-xl space-y-1.5 text-[11px] text-amber-200">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Transaksi berada pada periode tertutup ({cancelTxMonthKey}).</span>
+                </p>
+                <label className="flex items-start gap-2 text-amber-100 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={cancelAllowClosed}
+                    onChange={(e) => {
+                      setCancelAllowClosed(e.target.checked);
+                      if (cancelError) setCancelError('');
+                    }}
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <span>
+                    Saya memahami transaksi ini berada pada periode tertutup ({cancelTxMonthKey}) dan tetap ingin membatalkannya (wajib alasan min. 15 karakter).
+                  </span>
+                </label>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-700">
               <button
                 type="button"
-                onClick={() => setCancelPromptTx(null)}
+                onClick={() => {
+                  setCancelPromptTx(null);
+                  setCancelError('');
+                }}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-slate-200"
               >
                 Batal
               </button>
               <button
                 type="button"
+                disabled={isQuickCancelDisabled}
                 onClick={handleConfirmCancelPrompt}
-                className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5"
+                className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white flex items-center gap-1.5"
               >
                 <Ban className="w-3.5 h-3.5" />
                 <span>Ya, Batalkan Transaksi</span>

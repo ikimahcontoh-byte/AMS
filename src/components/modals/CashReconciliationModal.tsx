@@ -3,46 +3,36 @@ import {
   X,
   Scale,
   CheckCircle2,
-  AlertTriangle,
-  History,
-  RotateCcw,
-  CreditCard,
-  Ban,
-  ArrowRight,
-  Sparkles,
-  Info
+  AlertTriangle
 } from 'lucide-react';
 import { PaymentTransaction, Customer, SystemSettings } from '../../types';
 import { formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 
+const RECONCILIATION_CATEGORIES = [
+  'Selisih Kembalian',
+  'Biaya Operasional Tunai',
+  'Salah Hitung Kasir',
+  'Setoran Belum Tercatat',
+  'Uang Rusak / Hilang',
+  'Lainnya'
+];
+
 interface CashReconciliationModalProps {
   isOpen: boolean;
   onClose: () => void;
   transactions: PaymentTransaction[];
-  customers: Customer[];
+  customers?: Customer[];
   settings?: SystemSettings;
-  onReconcileCash: (targetAmount: number, specificTxId?: string) => void;
-  onCancelPayment: (noTransaksi: string, reason: string) => void;
-  onRevisePayment: (
-    noTransaksi: string,
-    newJumlahBayar: number,
-    newMetode: string,
-    newKasir: string,
-    newKeterangan: string,
-    reason: string
-  ) => void;
+  onReconcileCash: (targetAmount: number, kategori: string, alasan: string) => void;
 }
 
 export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = ({
   isOpen,
   onClose,
   transactions,
-  customers,
   settings,
-  onReconcileCash,
-  onCancelPayment,
-  onRevisePayment
+  onReconcileCash
 }) => {
   const displayPeriode = settings?.periodeAktif ? (formatPeriode(settings.periodeAktif) || settings.periodeAktif) : '';
   const scopedTransactions = displayPeriode ? filterTransactionsByPeriod(transactions, displayPeriode) : transactions;
@@ -52,15 +42,19 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   const totalKasSistem = activeTransactions.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
 
   const [targetCashInput, setTargetCashInput] = useState<string>(String(totalKasSistem));
+  const [kategori, setKategori] = useState<string>('');
+  const [alasan, setAlasan] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [txToCancel, setTxToCancel] = useState<PaymentTransaction | null>(null);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setTargetCashInput(String(totalKasSistem));
+      setKategori('');
+      setAlasan('');
+      setErrorMsg('');
       setSuccessMsg('');
-      setTxToCancel(null);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, totalKasSistem]);
@@ -68,27 +62,38 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   if (!isOpen) return null;
 
   const numTarget = Number(targetCashInput) || 0;
+  const isTargetValid = Number.isFinite(numTarget) && numTarget >= 0;
   const selisih = totalKasSistem - numTarget;
+  const trimmedKategori = kategori.trim();
+  const trimmedAlasan = alasan.trim();
+  const isFormValid = isTargetValid && selisih !== 0 && trimmedKategori.length >= 2 && trimmedAlasan.length >= 10;
 
-  // Cari transaksi aktif yang nominalnya persis sama dengan selisih kas
-  const matchingTx = selisih > 0 ? activeTransactions.find(t => t.jumlahBayar === selisih) : undefined;
-
-  const handleApplyFix = (txToCancel?: PaymentTransaction) => {
-    if (txToCancel) {
-      onCancelPayment(
-        txToCancel.noTransaksi,
-        `Rekonsiliasi kas fisik: uang fisik yang diterima ${formatRupiah(numTarget)}, membatalkan transaksi ${txToCancel.noTransaksi} (${formatRupiah(txToCancel.jumlahBayar)})`
-      );
-      setSuccessMsg(`Berhasil membatalkan transaksi ${txToCancel.noTransaksi}! Kas kini menjadi ${formatRupiah(totalKasSistem - txToCancel.jumlahBayar)}.`);
-    } else {
-      onReconcileCash(numTarget);
-      setSuccessMsg(`Berhasil! Kas sistem telah disesuaikan menjadi ${formatRupiah(numTarget)}.`);
+  const handleApplyFix = () => {
+    setErrorMsg('');
+    if (!isTargetValid) {
+      setErrorMsg('Jumlah uang fisik harus berupa angka nol atau lebih.');
+      return;
     }
+    if (selisih === 0) {
+      setErrorMsg('Tidak ada selisih kas untuk disesuaikan.');
+      return;
+    }
+    if (trimmedKategori.length < 2) {
+      setErrorMsg('Kategori selisih kas wajib dipilih.');
+      return;
+    }
+    if (trimmedAlasan.length < 10) {
+      setErrorMsg('Alasan penyesuaian kas wajib diisi minimal 10 karakter.');
+      return;
+    }
+
+    onReconcileCash(numTarget, trimmedKategori, trimmedAlasan);
+    setSuccessMsg(`Penyesuaian kas berhasil dicatat menuju ${formatRupiah(numTarget)}.`);
 
     setTimeout(() => {
       setSuccessMsg('');
       onClose();
-    }, 2000);
+    }, 1800);
   };
 
   return (
@@ -119,6 +124,13 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
 
         {/* Content */}
         <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
+          {errorMsg && (
+            <div className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 flex items-center gap-2 text-xs font-semibold">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           {successMsg && (
             <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-300 flex items-center gap-2 text-xs font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
@@ -177,77 +189,99 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
             }`}>
               <span className="text-[11px] text-slate-400 block mb-1">Status Selisih</span>
               <span className="font-mono text-xl font-bold">
-                {selisih > 0 ? `+${formatRupiah(selisih)}` : formatRupiah(selisih)}
+                {selisih > 0
+                  ? `+${formatRupiah(selisih)}`
+                  : selisih < 0
+                  ? `-${formatRupiah(Math.abs(selisih))}`
+                  : formatRupiah(0)}
               </span>
               <span className="text-[10px] block mt-1">
                 {selisih === 0
-                  ? '✅ Uang kas cocok sempurna'
+                  ? 'Uang kas cocok sempurna'
                   : selisih > 0
-                  ? '⚠️ Kelebihan di sistem (uang fisik kurang)'
-                  : '⚠️ Catatan sistem kurang'}
+                  ? 'Kelebihan di sistem (uang fisik kurang)'
+                  : 'Kekurangan di sistem (uang fisik lebih)'}
               </span>
             </div>
           </div>
 
-          {/* Temuan Analisis Pintar Otomatis */}
+          {/* Form Pencatatan Penyesuaian Rekonsiliasi */}
           {selisih !== 0 && (
             <div className="p-4 bg-amber-500/10 border-2 border-amber-500/40 rounded-xl space-y-3">
               <div className="flex items-start gap-2.5 text-amber-300">
-                <Sparkles className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
+                <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
                 <div>
-                  <h4 className="font-bold text-sm text-white">Hasil Analisis Penyebab Selisih</h4>
+                  <h4 className="font-bold text-sm text-white">Catat Penyesuaian Rekonsiliasi Kas</h4>
                   <p className="text-slate-300 mt-0.5 leading-relaxed">
-                    Uang fisik Anda adalah <strong>{formatRupiah(numTarget)}</strong>, sedangkan di sistem tercatat <strong>{formatRupiah(totalKasSistem)}</strong> (selisih kelebihan <strong>{formatRupiah(selisih)}</strong>).
+                    Uang fisik Anda adalah <strong>{formatRupiah(numTarget)}</strong>, sedangkan di sistem tercatat{' '}
+                    <strong>{formatRupiah(totalKasSistem)}</strong> (
+                    {selisih > 0 ? 'kelebihan di sistem / uang fisik kurang' : 'kekurangan di sistem / uang fisik lebih'}{' '}
+                    <strong>{formatRupiah(Math.abs(selisih))}</strong>). Waktu pencatatan mengikuti jam server.
                   </p>
                 </div>
               </div>
 
-              {/* Ditemukan transaksi dengan nominal persis sama dengan selisih */}
-              {matchingTx && (
-                <div className="p-3 bg-slate-900/90 rounded-lg border border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider block">
-                      Transaksi dengan Nominal Cocok Selisih:
-                    </span>
-                    <div className="flex items-center gap-2 mt-0.5">
-                      <span className="font-mono font-bold text-white text-xs">
-                        {matchingTx.noTransaksi}
-                      </span>
-                      <span className="text-slate-300 font-semibold">
-                        ({matchingTx.namaPelanggan})
-                      </span>
-                      <span className="font-mono font-bold text-rose-400">
-                        {formatRupiah(matchingTx.jumlahBayar)}
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-slate-400 block mt-0.5">
-                      Transaksi ini memiliki nominal yang sama persis dengan selisih kas.
+              <div className="space-y-3 bg-slate-900/80 p-3.5 rounded-xl border border-slate-700/80">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-200 mb-1">
+                    Kategori Selisih Kas *
+                  </label>
+                  <select
+                    value={kategori}
+                    onChange={(e) => {
+                      setKategori(e.target.value);
+                      if (errorMsg) setErrorMsg('');
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                    required
+                  >
+                    <option value="">-- Pilih kategori selisih --</option>
+                    {RECONCILIATION_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-200">
+                      Alasan / Penjelasan Penyesuaian *
+                    </label>
+                    <span className={`text-[10px] font-mono ${trimmedAlasan.length >= 10 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {trimmedAlasan.length}/10 min
                     </span>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleApplyFix(matchingTx)}
-                    className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 shrink-0 shadow-md transition-colors"
-                  >
-                    <Ban className="w-3.5 h-3.5" />
-                    <span>Batalkan Transaksi Ini ({formatRupiah(matchingTx.jumlahBayar)})</span>
-                  </button>
+                  <textarea
+                    rows={2}
+                    value={alasan}
+                    onChange={(e) => {
+                      setAlasan(e.target.value);
+                      if (errorMsg) setErrorMsg('');
+                    }}
+                    placeholder="Jelaskan penyebab selisih kas secara singkat dan jelas (min. 10 karakter)..."
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white outline-none resize-none"
+                    required
+                  />
                 </div>
-              )}
+              </div>
 
-              {/* Opsi Samakan Kas Otomatis */}
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <span className="text-slate-400 text-[11px]">
-                  Atau selaraskan sistem secara menyeluruh agar kas tepat {formatRupiah(numTarget)}:
+                  Akan dicatat baris <strong className="text-amber-300">PENYESUAIAN</strong> sebesar{' '}
+                  <strong className="font-mono text-white">
+                    {selisih > 0 ? `-${formatRupiah(Math.abs(selisih))}` : `+${formatRupiah(Math.abs(selisih))}`}
+                  </strong>.
                 </span>
                 <button
                   type="button"
-                  onClick={() => handleApplyFix()}
-                  className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-cyan-600/20"
+                  disabled={!isFormValid || Boolean(successMsg)}
+                  onClick={handleApplyFix}
+                  className="bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-cyan-600/20"
                 >
                   <Scale className="w-3.5 h-3.5" />
-                  <span>Samakan Kas Jadi {formatRupiah(numTarget)}</span>
+                  <span>Simpan Penyesuaian ke {formatRupiah(numTarget)}</span>
                 </button>
               </div>
             </div>
@@ -259,77 +293,40 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
               Daftar Transaksi Aktif Pembentuk Kas Masuk ({activeTransactions.length}):
             </span>
 
-            {txToCancel && (
-              <div className="p-3 bg-rose-500/20 border border-rose-500/40 rounded-xl flex items-center justify-between text-xs animate-in fade-in">
-                <div className="flex items-center gap-2 text-rose-200">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>Batalkan transaksi <strong>{txToCancel.noTransaksi}</strong> ({formatRupiah(txToCancel.jumlahBayar)})?</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCancelPayment(txToCancel.noTransaksi, 'Dibatalkan dari rekonsiliasi kas');
-                      setTxToCancel(null);
-                      setSuccessMsg(`Transaksi ${txToCancel.noTransaksi} berhasil dibatalkan.`);
-                    }}
-                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded text-xs"
-                  >
-                    Ya, Batalkan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTxToCancel(null)}
-                    className="px-2 py-1 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded text-xs"
-                  >
-                    Batal
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div className="bg-slate-900/80 rounded-xl border border-slate-700/70 overflow-hidden max-h-56 overflow-y-auto">
               <table className="w-full text-left text-[11px]">
                 <thead className="bg-slate-950/80 text-slate-400 font-bold border-b border-slate-800">
                   <tr>
                     <th className="py-2 px-3">No TRX</th>
-                    <th className="py-2 px-2">Pelanggan</th>
-                    <th className="py-2 px-2 text-right">Jumlah Bayar</th>
+                    <th className="py-2 px-2">Pelanggan / Keterangan</th>
+                    <th className="py-2 px-2 text-right">Jumlah</th>
                     <th className="py-2 px-2 text-center">Metode</th>
-                    <th className="py-2 px-2 text-center">Aksi Cepat</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800 font-mono">
                   {activeTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-slate-500">
+                      <td colSpan={4} className="py-6 text-center text-slate-500">
                         Tidak ada transaksi aktif.
                       </td>
                     </tr>
                   ) : (
-                    activeTransactions.map(t => (
-                      <tr
-                        key={t.noTransaksi}
-                        className={`hover:bg-slate-800/40 transition-colors ${
-                          selisih > 0 && t.jumlahBayar === selisih ? 'bg-amber-500/10' : ''
-                        }`}
-                      >
-                        <td className="py-2 px-3 text-slate-300">{t.noTransaksi}</td>
-                        <td className="py-2 px-2 font-sans font-medium text-white">{t.namaPelanggan} ({t.idPelanggan})</td>
-                        <td className="py-2 px-2 text-right font-bold text-emerald-400">{formatRupiah(t.jumlahBayar)}</td>
-                        <td className="py-2 px-2 text-center font-sans text-[10px] text-slate-400">{t.metode}</td>
-                        <td className="py-2 px-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => setTxToCancel(t)}
-                            className="p-1 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-sans font-semibold"
-                            title="Batalkan transaksi ini"
-                          >
-                            Batalkan
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                    activeTransactions.map(t => {
+                      const amt = Number(t.jumlahBayar) || 0;
+                      return (
+                        <tr
+                          key={t.noTransaksi}
+                          className="hover:bg-slate-800/40 transition-colors"
+                        >
+                          <td className="py-2 px-3 text-slate-300">{t.noTransaksi}</td>
+                          <td className="py-2 px-2 font-sans font-medium text-white">{t.namaPelanggan} ({t.idPelanggan})</td>
+                          <td className={`py-2 px-2 text-right font-bold ${amt < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                            {amt < 0 ? `-${formatRupiah(Math.abs(amt))}` : formatRupiah(amt)}
+                          </td>
+                          <td className="py-2 px-2 text-center font-sans text-[10px] text-slate-400">{t.metode}</td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -338,13 +335,13 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-900 border-t border-slate-700/80 flex justify-between items-center">
+        <div className="p-4 bg-slate-900 border-t border-slate-700/80 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
           <span className="text-[11px] text-slate-400">
-            Setelah dikoreksi, sisa tagihan pelanggan akan kembali sesuai kondisi sebenarnya.
+            Penyesuaian ini hanya mencatat baris rekonsiliasi (PENYESUAIAN) dan tidak mengubah atau membatalkan tagihan pelanggan. Untuk koreksi transaksi pelanggan, gunakan menu Riwayat Pembayaran.
           </span>
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white"
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white shrink-0"
           >
             Tutup
           </button>
