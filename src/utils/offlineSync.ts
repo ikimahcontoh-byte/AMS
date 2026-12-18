@@ -1,0 +1,234 @@
+const QUEUE_KEY = 'air_system_offline_queue_v1';
+const DEAD_KEY = 'air_system_offline_dead_v1';
+const MAX_BAD_RESPONSE_ATTEMPTS = 5;
+const MAX_DEAD_LETTERS = 50;
+
+let activeFlush: Promise<number> | null = null;
+let context: { username?: string; periode?: string } = {};
+
+export interface OfflineActionItem {
+  id: string;
+  createdAt: string;
+  payload: Record<string, any>;
+  /** Pemilik antrean: hanya akun yang sama yang boleh mengirim ulang. */
+  username?: string;
+  /** Jumlah respons non-JSON (error HTML dari Google) agar tidak macet selamanya. */
+  attempts?: number;
+}
+
+export interface OfflineRejection {
+  action: string;
+  message: string;
+  at: string;
+  payload: Record<string, any>;
+}
+
+/** Dipanggil App: akun & periode aktif, dipakai untuk menandai setiap aksi yang dikirim/diantrekan. */
+export function setOfflineContext(next: { username?: string; periode?: string }): void {
+  context = { ...context, ...next };
+}
+
+export function loadOfflineQueue(): OfflineActionItem[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveOfflineQueue(items: OfflineActionItem[]): void {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadDeadLetters(): OfflineRejection[] {
+  try {
+    const raw = localStorage.getItem(DEAD_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function reportRejected(payload: Record<string, any>, message: string): void {
+  const entry: OfflineRejection = {
+    action: String(payload?.action || ''),
+    message: message || 'Ditolak server.',
+    at: new Date().toISOString(),
+    payload
+  };
+  try {
+    const dead = [entry, ...loadDeadLetters()].slice(0, MAX_DEAD_LETTERS);
+    localStorage.setItem(DEAD_KEY, JSON.stringify(dead));
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<OfflineRejection>('offline-rejected', { detail: entry }));
+  }
+}
+
+/** Tandai aksi dengan periode & waktu asli perangkat (dipakai server agar tidak salah bulan). */
+function stamp(payload: Record<string, any>): Record<string, any> {
+  return {
+    ...payload,
+    periode: payload.periode ?? context.periode,
+    clientTs: payload.clientTs ?? new Date().toISOString()
+  };
+}
+
+function removeFromQueue(ids: Set<string>, attemptUpdates?: Map<string, number>): void {
+  if (ids.size === 0 && (!attemptUpdates || attemptUpdates.size === 0)) return;
+  const latest = loadOfflineQueue()
+    .filter(item => !ids.has(item.id))
+    .map(item => (attemptUpdates?.has(item.id) ? { ...item, attempts: attemptUpdates.get(item.id) } : item));
+  saveOfflineQueue(latest);
+}
+
+export async function sendOrQueueAction(
+  webAppUrl: string | undefined,
+  token: string | undefined,
+  payload: Record<string, any>
+): Promise<boolean> {
+  const url = (webAppUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+
+  const stamped = stamp(payload);
+
+  const enqueue = () => {
+    const current = loadOfflineQueue();
+    current.push({
+      id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+      payload: stamped,
+      username: context.username,
+      attempts: 0
+    });
+    saveOfflineQueue(current);
+  };
+
+  if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    enqueue();
+    return false;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...stamped, token })
+    });
+    const data = await res.json();
+    if (!data) {
+      enqueue();
+      return false;
+    }
+    if (data.success === false) {
+      if (data.authRequired) {
+        enqueue();
+        window.dispatchEvent(new Event('auth-expired'));
+      } else if (data.retryable) {
+        enqueue();
+      } else {
+        // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
+        reportRejected(stamped, data.message);
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    enqueue();
+    return false;
+  }
+}
+
+export function flushOfflineActions(
+  webAppUrl: string | undefined,
+  token: string | undefined
+): Promise<number> {
+  if (activeFlush) return activeFlush;
+  const run = () => flushQueue(webAppUrl, token);
+  // Web Locks: cegah dua tab mengirim antrean yang sama bersamaan (duplikasi).
+  const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : undefined;
+  const started: Promise<number> = locks && typeof locks.request === 'function'
+    ? locks.request('air-offline-flush', run)
+    : run();
+  activeFlush = started.finally(() => {
+    activeFlush = null;
+  });
+  return activeFlush;
+}
+
+async function flushQueue(
+  webAppUrl: string | undefined,
+  token: string | undefined
+): Promise<number> {
+  const url = (webAppUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url) || !token) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+
+  const me = (context.username || '').trim().toLowerCase();
+  // Antrean milik akun lain di perangkat ini tidak dikirim dengan token akun ini.
+  const queue = loadOfflineQueue().filter(
+    item => !item.username || !me || item.username.trim().toLowerCase() === me
+  );
+  if (queue.length === 0) return 0;
+
+  let synced = 0;
+
+  for (const item of queue) {
+    let data: any;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...item.payload, token })
+      });
+      data = await res.json();
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        // Server membalas non-JSON (mis. halaman error Google). Beri batas percobaan.
+        const attempts = (item.attempts || 0) + 1;
+        if (attempts >= MAX_BAD_RESPONSE_ATTEMPTS) {
+          reportRejected(item.payload, 'Server membalas respons tidak valid berulang kali.');
+          removeFromQueue(new Set([item.id]));
+        } else {
+          removeFromQueue(new Set(), new Map([[item.id, attempts]]));
+        }
+      }
+      break; // jaringan bermasalah / respons buruk: coba lagi nanti, urutan dijaga
+    }
+
+    if (data && data.success !== false) {
+      synced++;
+      removeFromQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
+      continue;
+    }
+    if (data?.authRequired) {
+      window.dispatchEvent(new Event('auth-expired'));
+      break;
+    }
+    if (data?.retryable) {
+      break; // server sibuk: urutan tetap dijaga
+    }
+    // Ditolak permanen: pindahkan ke dead-letter agar TIDAK memblokir item di belakangnya.
+    reportRejected(item.payload, data?.message || 'Ditolak server.');
+    removeFromQueue(new Set([item.id]));
+  }
+
+  return synced;
+}
+
+/** Cek apakah akun saat ini masih punya antrean offline yang belum terkirim. */
+export function hasPendingOfflineActions(): boolean {
+  const me = (context.username || '').trim().toLowerCase();
+  return loadOfflineQueue().some(
+    item => !item.username || !me || item.username.trim().toLowerCase() === me
+  );
+}
