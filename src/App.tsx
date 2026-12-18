@@ -231,8 +231,10 @@ export default function App() {
         ? 'BELUM LUNAS'
         : isRecorded ? 'LUNAS' : 'BELUM INPUT';
 
-      const fotoUrl = m.fotoUrl || existing?.fotoUrl;
-      const fotoMeter = fotoUrl ? undefined : existing?.fotoMeter;
+      const fotoUrl = m.fotoUrl || undefined;
+      const fotoMeter = fotoUrl
+        ? undefined
+        : (existing?.fotoMeter?.startsWith('data:image/') ? existing.fotoMeter : undefined);
       return { ...m, meterLalu, meterKini, pemakaian, tarif, biayaAir, tunggakanLalu, totalTagihan, terbayar, sisaTagihan, status: finalStatus, isRecorded, fotoUrl, fotoMeter };
     });
 
@@ -689,13 +691,55 @@ export default function App() {
   const handleBulkAddCustomers = (newCustomers: Customer[], replaceAll = false) => {
     if (!requireAdminAction('impor pelanggan massal')) return;
     const todayFormatted = formatTanggal(new Date());
-    const newMeters = newCustomers.map(c => ({
-      id: c.id, nama: c.nama, meterLalu: c.meterAwal, meterKini: c.meterAwal, pemakaian: 0,
-      tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: c.tunggakan, totalTagihan: c.tunggakan,
-      status: (c.tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT') as MeterRecord['status'], terbayar: 0, sisaTagihan: c.tunggakan, tanggalInput: todayFormatted
-    }));
+    const existingCustomerIds = new Set(
+      replaceAll ? [] : customers.map(c => String(c.id || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const seenIncomingIds = new Set<string>();
+    const uniqueIncoming: Customer[] = [];
+    let skippedCount = 0;
 
-    const nextCustomers = replaceAll ? newCustomers : [...customers, ...newCustomers];
+    for (const raw of newCustomers) {
+      const cleanId = String(raw.id || '').trim();
+      const normalizedId = cleanId.toUpperCase();
+      if (!normalizedId || seenIncomingIds.has(normalizedId) || existingCustomerIds.has(normalizedId)) {
+        skippedCount += 1;
+        continue;
+      }
+      seenIncomingIds.add(normalizedId);
+      const cleanTunggakan = Math.max(0, Number(raw.tunggakan) || 0);
+      uniqueIncoming.push({
+        ...raw,
+        id: cleanId,
+        nama: String(raw.nama || '').trim() || cleanId,
+        meterAwal: Math.max(0, Number(raw.meterAwal) || 0),
+        tunggakan: cleanTunggakan,
+        status: cleanTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS'
+      });
+    }
+
+    if (uniqueIncoming.length === 0) {
+      showToast(
+        skippedCount > 0
+          ? `Semua ${skippedCount} data dilewati karena ID pelanggan sudah terdaftar atau tidak valid.`
+          : 'Tidak ada data pelanggan baru untuk diimpor.',
+        'warning',
+        'Tidak Ada Data Baru'
+      );
+      return;
+    }
+
+    const existingMeterIds = new Set(
+      replaceAll ? [] : meterRecords.map(m => String(m.id || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const newMeters: MeterRecord[] = uniqueIncoming
+      .filter(c => !existingMeterIds.has(c.id.toUpperCase()))
+      .map(c => ({
+        id: c.id, nama: c.nama, meterLalu: c.meterAwal, meterKini: c.meterAwal, pemakaian: 0,
+        tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: c.tunggakan, totalTagihan: c.tunggakan,
+        status: (c.tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT') as MeterRecord['status'], terbayar: 0, sisaTagihan: c.tunggakan, tanggalInput: todayFormatted
+      }));
+
+    const nextCustomers = replaceAll ? uniqueIncoming : [...customers, ...uniqueIncoming];
     const nextMeters = replaceAll ? newMeters : [...meterRecords, ...newMeters];
     setCustomers(nextCustomers);
     setMeterRecords(nextMeters);
@@ -709,7 +753,7 @@ export default function App() {
         settings
       });
     } else {
-      for (const c of newCustomers) {
+      for (const c of uniqueIncoming) {
         sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
           action: 'addCustomer',
           id: c.id,
@@ -720,7 +764,8 @@ export default function App() {
         });
       }
     }
-    showCenterPopup('Impor Pelanggan Berhasil', `${newCustomers.length} pelanggan berhasil diproses`);
+    const skipNote = skippedCount > 0 ? ` (${skippedCount} duplikat/tidak valid dilewati)` : '';
+    showCenterPopup('Impor Pelanggan Berhasil', `${uniqueIncoming.length} pelanggan berhasil diproses${skipNote}`);
   };
 
   const handleUpdateCustomer = (updated: Customer) => {
@@ -876,7 +921,18 @@ export default function App() {
         const newSisaTagihan = Math.max(0, newTotalTagihan - terbayar);
         const newStatus = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
         const logEntry: MeterRevisionLog = { id: `REV-M-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: oldMeterKini, meterKiniSesudah: newMeterKini, meterLaluSebelum: oldMeterLalu, meterLaluSesudah: newMeterLalu, pemakaianSebelum: oldPemakaian, pemakaianSesudah: newPemakaian, alasan: reason, petugas: petugas || 'Admin Air', tipe: 'REVISI_ANGKA' };
-        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: fotoMeter !== undefined ? fotoMeter : m.fotoMeter, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
+        const isRemovingPhoto = fotoMeter === '';
+        const nextFotoMeter = isRemovingPhoto
+          ? undefined
+          : fotoMeter !== undefined
+            ? (fotoMeter.startsWith('data:image/') ? fotoMeter : undefined)
+            : m.fotoMeter;
+        const nextFotoUrl = isRemovingPhoto
+          ? undefined
+          : fotoMeter !== undefined
+            ? (fotoMeter.startsWith('data:image/') ? undefined : fotoMeter)
+            : m.fotoUrl;
+        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
       return m;
     }));
@@ -969,30 +1025,59 @@ export default function App() {
 
   const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string) => {
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
-    if (!tx) return;
-    const oldBayar = tx.jumlahBayar, diff = newJumlahBayar - oldBayar, dateStr = formatTanggal(new Date());
-    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: newJumlahBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: reason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
-    const invoiceTotalAtTx = oldBayar + (Number(tx.sisaTunggakan) || 0);
-    const newSisaTunggakan = Math.max(0, invoiceTotalAtTx - newJumlahBayar);
+    const cleanNewBayar = Number(newJumlahBayar);
+    if (!tx || tx.isCancelled || !Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) return;
+
+    const oldBayar = Number(tx.jumlahBayar) || 0;
+    const invoiceTotalAtTx = Number(tx.totalTagihan) > 0
+      ? Number(tx.totalTagihan)
+      : oldBayar + Math.max(0, Number(tx.sisaTunggakan) || 0);
+    if (invoiceTotalAtTx > 0 && cleanNewBayar > invoiceTotalAtTx) {
+      showToast(`Nominal revisi tidak boleh melebihi total tagihan (${formatRupiah(invoiceTotalAtTx)}).`, 'error', 'Nominal Melebihi Tagihan');
+      return;
+    }
+
+    const diff = cleanNewBayar - oldBayar;
+    const dateStr = formatTanggal(new Date());
+    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: reason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
+    const newSisaTunggakan = Math.max(0, invoiceTotalAtTx - cleanNewBayar);
     const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
-    
+    const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
+    const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetId);
+    const nextTunggakan = Math.max(0, Math.max(0, Number(targetCustomer?.tunggakan) || 0) - diff);
+
     setTransactions(prev => prev.map(t => {
-      if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: newJumlahBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
       return t;
     }));
-    setCustomers(prev => prev.map(c => c.id === tx.idPelanggan ? { ...c, tunggakan: Math.max(0, c.tunggakan - diff), status: Math.max(0, c.tunggakan - diff) <= 0 ? 'LUNAS' : 'BELUM LUNAS' } : c));
+    setCustomers(prev => prev.map(c => {
+      if (String(c.id || '').trim().toUpperCase() === targetId) {
+        const updatedTunggakan = Math.max(0, Math.max(0, Number(c.tunggakan) || 0) - diff);
+        return { ...c, tunggakan: updatedTunggakan, status: updatedTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS' };
+      }
+      return c;
+    }));
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === tx.idPelanggan) {
-        const newTerbayar = Math.max(0, (m.terbayar || 0) + diff);
-        const newSisa = Math.max(0, m.totalTagihan - newTerbayar);
-        return { ...m, terbayar: newTerbayar, sisaTagihan: newSisa, status: newSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
+      if (String(m.id || '').trim().toUpperCase() === targetId) {
+        const totalTagihan = Math.max(
+          Number(m.totalTagihan) || 0,
+          (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
+        );
+        const newSisa = targetCustomer
+          ? nextTunggakan
+          : Math.max(0, totalTagihan - Math.max(0, (Number(m.terbayar) || 0) + diff));
+        const newTerbayar = Math.max(0, totalTagihan - newSisa);
+        const newMeterStatus: MeterRecord['status'] = newSisa > 0
+          ? 'BELUM LUNAS'
+          : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+        return { ...m, totalTagihan, terbayar: newTerbayar, sisaTagihan: newSisa, status: newMeterStatus };
       }
       return m;
     }));
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'revisePayment',
       noTransaksi,
-      jumlahBayarBaru: newJumlahBayar,
+      jumlahBayarBaru: cleanNewBayar,
       metode: newMetode,
       kasir: newKasir,
       keterangan: newKeterangan,
@@ -1001,19 +1086,31 @@ export default function App() {
 
     showCenterPopup(
       'Revisi Pembayaran Berhasil',
-      `${tx.namaPelanggan}: ${formatRupiah(oldBayar)} ➔ ${formatRupiah(newJumlahBayar)}`
+      `${tx.namaPelanggan}: ${formatRupiah(oldBayar)} ➔ ${formatRupiah(cleanNewBayar)}`
     );
   };
 
   const handleRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string) => {
     if (!requireAdminAction('revisi transaksi pembayaran')) return;
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
-    if (!tx) return;
+    if (!tx || tx.isCancelled) return;
+    const cleanNewBayar = Number(newJumlahBayar);
+    if (!Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) {
+      showToast('Nominal revisi harus lebih besar dari Rp 0.', 'error', 'Nominal Tidak Valid');
+      return;
+    }
+    const invoiceTotalAtTx = Number(tx.totalTagihan) > 0
+      ? Number(tx.totalTagihan)
+      : (Number(tx.jumlahBayar) || 0) + Math.max(0, Number(tx.sisaTunggakan) || 0);
+    if (invoiceTotalAtTx > 0 && cleanNewBayar > invoiceTotalAtTx) {
+      showToast(`Nominal revisi tidak boleh melebihi total tagihan (${formatRupiah(invoiceTotalAtTx)}).`, 'error', 'Nominal Melebihi Tagihan');
+      return;
+    }
 
     requestConfirm(
       'Konfirmasi Revisi Pembayaran',
-      `Simpan koreksi transaksi ${noTransaksi} untuk ${tx.namaPelanggan}?\n\n• Nominal Bayar: ${formatRupiah(tx.jumlahBayar)} ➔ ${formatRupiah(newJumlahBayar)}\n• Metode: ${newMetode}\n• Alasan: ${reason}`,
-      () => executeRevisePayment(noTransaksi, newJumlahBayar, newMetode, newKasir, newKeterangan, reason),
+      `Simpan koreksi transaksi ${noTransaksi} untuk ${tx.namaPelanggan}?\n\n• Nominal Bayar: ${formatRupiah(tx.jumlahBayar)} ➔ ${formatRupiah(cleanNewBayar)}\n• Metode: ${newMetode}\n• Alasan: ${reason}`,
+      () => executeRevisePayment(noTransaksi, cleanNewBayar, newMetode, newKasir, newKeterangan, reason),
       'Ya, Simpan Revisi',
       false
     );
@@ -1103,7 +1200,8 @@ export default function App() {
       noTransaksi,
       targetKas: targetAmount,
       keterangan: adjustmentTx.keterangan,
-      petugas: adjustmentTx.kasir
+      petugas: adjustmentTx.kasir,
+      clientTs: now.toISOString()
     });
     showCenterPopup('Rekonsiliasi Kas Tersimpan', `Kas disesuaikan menuju ${formatRupiah(targetAmount)}`);
   };

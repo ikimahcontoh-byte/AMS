@@ -183,20 +183,21 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
     // Cek duplikat ID di dalam teks yang ditempel
     const seenIds = new Set<string>();
     for (const item of bulkParsedPreview) {
-      if (seenIds.has(item.id)) {
-        onShowToast?.(`Terdapat ID ganda (${item.id}) di dalam daftar yang Anda tempel.`, 'error', 'ID Duplikat');
+      const normalizedId = item.id.trim().toUpperCase();
+      if (seenIds.has(normalizedId)) {
+        onShowToast?.(`Terdapat ID ganda (${normalizedId}) di dalam daftar yang Anda tempel.`, 'error', 'ID Duplikat');
         return;
       }
-      seenIds.add(item.id);
+      seenIds.add(normalizedId);
     }
 
     // Cek bentrok ID dengan pelanggan lama jika mode tambah (bukan replace)
     if (!bulkReplaceAll) {
-      const existingIds = new Set(customers.map(c => c.id.toUpperCase()));
-      const conflict = bulkParsedPreview.find(item => existingIds.has(item.id));
+      const existingIds = new Set(customers.map(c => c.id.trim().toUpperCase()));
+      const conflict = bulkParsedPreview.find(item => existingIds.has(item.id.trim().toUpperCase()));
       if (conflict) {
         onShowToast?.(
-          `ID "${conflict.id}" (${conflict.nama}) sudah terdaftar. Ubah ID-nya atau centang opsi "Gantikan seluruh data".`,
+          `ID "${conflict.id.trim().toUpperCase()}" (${conflict.nama}) sudah terdaftar. Ubah ID-nya atau centang opsi "Gantikan seluruh data".`,
           'error',
           'ID Sudah Terdaftar'
         );

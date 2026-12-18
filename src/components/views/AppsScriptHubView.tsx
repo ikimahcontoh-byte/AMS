@@ -8,7 +8,7 @@ import {
   Terminal
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
-import { API_GS_CODE, CODE_GS_CODE, WEBAPP_HTML_CODE, generateSetupGsCode } from '../../utils/appsScriptCode';
+import { API_GS_CODE, CODE_GS_CODE, generateSetupGsCode } from '../../utils/appsScriptCode';
 import { copyTextToClipboard, formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 
@@ -27,7 +27,7 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
   transactions,
   onDownloadTemplate
 }) => {
-  const [activeFile, setActiveFile] = useState<'setup' | 'code' | 'api' | 'html'>('setup');
+  const [activeFile, setActiveFile] = useState<'setup' | 'code' | 'api'>('setup');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
@@ -67,13 +67,6 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
       desc: 'Endpoint Web App (doGet / doPost) dengan autentikasi Login (USERS), Token Sesi, Hak Akses (admin/petugas), dan sinkronisasi data.',
       code: API_GS_CODE,
       tag: 'REST API & KONEKSI HP'
-    },
-    {
-      id: 'html' as const,
-      fileName: 'WebApp.html',
-      desc: 'Antarmuka Web App mandiri siap deploy di script.google.com untuk HP Android petugas.',
-      code: WEBAPP_HTML_CODE,
-      tag: 'TAMPILAN WEB APP HP'
     }
   ];
 

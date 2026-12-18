@@ -83,6 +83,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => getMeterPhotoSrc(activeMeterRecord)
   );
+  const [photoRemoved, setPhotoRemoved] = useState(false);
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
@@ -100,6 +101,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     const m = meterRecords.find(rec => rec.id === id);
     setInputMeterKini(m && m.isRecorded ? String(m.meterKini) : '');
     setFotoMeter(getMeterPhotoSrc(m));
+    setPhotoRemoved(false);
     setSaveSuccessMsg('');
     setSaveErrorMsg('');
   };
@@ -147,6 +149,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           ctx.drawImage(img, 0, 0, width, height);
           const compressed = canvas.toDataURL('image/jpeg', 0.65);
           setFotoMeter(compressed);
+          setPhotoRemoved(false);
         }
       };
       img.src = event.target?.result as string;
@@ -156,6 +159,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
   const handleRemovePhoto = () => {
     setFotoMeter(undefined);
+    setPhotoRemoved(true);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -179,9 +183,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         numMeterKini,
         meterLalu,
         'Koreksi cepat dari Form Catat',
-        fotoMeter,
+        photoRemoved ? '' : fotoMeter,
         currentUserName
       );
+      setPhotoRemoved(false);
       setSaveErrorMsg('');
       setSaveSuccessMsg(`Berhasil merevisi catatan meter untuk ${activeCustomer?.nama} (${selectedCustomerId}).`);
     } else {
@@ -852,6 +857,11 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         settings={settings}
         onSaveRevision={(id, newKini, newLalu, reason, foto, pet) => {
           onReviseMeter(id, newKini, newLalu, reason, foto, pet);
+          if (selectedCustomerId === id) {
+            setFotoMeter(foto === '' ? undefined : isSafeImageSrc(foto));
+            setPhotoRemoved(false);
+            setInputMeterKini(String(newKini));
+          }
           setSaveSuccessMsg(`Berhasil merevisi catatan meter pelanggan ${id}.`);
           setTimeout(() => setSaveSuccessMsg(''), 4500);
         }}

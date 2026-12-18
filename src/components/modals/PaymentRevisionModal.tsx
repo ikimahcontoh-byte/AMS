@@ -70,12 +70,15 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
 
   if (!isOpen || !transaction) return null;
 
-  const oldBayar = transaction.jumlahBayar;
+  const oldBayar = Number(transaction.jumlahBayar) || 0;
+  const maxBayar = Math.max(0, Number(transaction.totalTagihan) || 0);
   const numBayar = Number(jumlahBayar) || 0;
   const selisih = numBayar - oldBayar;
+  const isOverTagihan = numBayar > maxBayar;
+  const isSaveDisabled = Boolean(transaction.isCancelled) || !Number.isFinite(numBayar) || numBayar <= 0 || isOverTagihan;
 
   // New remaining balance for this transaction's context
-  const newSisaTunggakan = Math.max(0, transaction.totalTagihan - numBayar);
+  const newSisaTunggakan = Math.max(0, maxBayar - numBayar);
   const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() || 'Koreksi pembayaran' : reason;
@@ -83,8 +86,16 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (numBayar <= 0) {
+    if (transaction.isCancelled) {
+      setErrorMsg('Transaksi yang sudah dibatalkan tidak dapat direvisi.');
+      return;
+    }
+    if (!Number.isFinite(numBayar) || numBayar <= 0) {
       setErrorMsg('Jumlah bayar tidak boleh 0 atau minus! Jika ingin membatalkan transaksi, gunakan tombol Batalkan Transaksi di bawah.');
+      return;
+    }
+    if (isOverTagihan) {
+      setErrorMsg(`Jumlah bayar (${formatRupiah(numBayar)}) tidak boleh melebihi total tagihan transaksi (${formatRupiah(maxBayar)}).`);
       return;
     }
     if (!finalReason) {
@@ -183,29 +194,54 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               <input
                 type="number"
                 min="1"
+                max={maxBayar}
                 step="500"
                 value={jumlahBayar}
-                onChange={(e) => setJumlahBayar(Number(e.target.value))}
-                className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl pl-12 pr-4 py-2.5 text-xl font-mono font-bold text-white text-right outline-none"
+                onChange={(e) => {
+                  setJumlahBayar(Number(e.target.value));
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                className={`w-full bg-slate-950 border-2 rounded-xl pl-12 pr-4 py-2.5 text-xl font-mono font-bold text-white text-right outline-none transition-colors ${
+                  isOverTagihan
+                    ? 'border-rose-500 focus:border-rose-400 text-rose-300'
+                    : 'border-cyan-500/50 focus:border-cyan-400'
+                }`}
                 required
               />
             </div>
+
+            {isOverTagihan && (
+              <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span>
+                  Nominal bayar melebihi total tagihan transaksi (maksimal{' '}
+                  <strong className="font-mono">{formatRupiah(maxBayar)}</strong>).
+                </span>
+              </p>
+            )}
 
             {/* Quick Amount Buttons */}
             <div className="flex flex-wrap gap-1.5 pt-1">
               <button
                 type="button"
-                onClick={() => setJumlahBayar(transaction.totalTagihan)}
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 rounded-lg border border-slate-700 font-medium"
+                onClick={() => {
+                  setJumlahBayar(maxBayar);
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 rounded-lg border border-slate-700 font-medium cursor-pointer"
               >
-                Uang Pas ({formatRupiah(transaction.totalTagihan)})
+                Uang Pas ({formatRupiah(maxBayar)})
               </button>
               {[20000, 50000, 100000, 200000].map(amt => (
                 <button
                   key={amt}
                   type="button"
-                  onClick={() => setJumlahBayar(amt)}
-                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 rounded-lg border border-slate-700 font-mono"
+                  disabled={amt > maxBayar}
+                  onClick={() => {
+                    setJumlahBayar(amt);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs text-slate-300 rounded-lg border border-slate-700 font-mono cursor-pointer"
                 >
                   {formatNumber(amt / 1000)}k
                 </button>
@@ -385,7 +421,8 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-cyan-600/20"
+                  disabled={isSaveDisabled}
+                  className="bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   <span>Simpan Revisi Pembayaran</span>

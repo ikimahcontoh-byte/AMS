@@ -210,7 +210,7 @@ function doPost(e) {
     } else if (action === "reconcileCash") {
       var authRekon = requireAuth(token, "admin");
       res = authRekon.ok
-        ? rekonsiliasiKas(Number(data.targetKas), data.keterangan || "", authRekon.session.namaLengkap || data.petugas || "Admin", data.noTransaksi)
+        ? rekonsiliasiKas(Number(data.targetKas), data.keterangan || "", authRekon.session.namaLengkap || data.petugas || "Admin", data.noTransaksi, data.clientTs)
         : authRekon.response;
     } else if (action === "updateSettings") {
       var authSet = requireAuth(token, "admin");
@@ -607,12 +607,13 @@ function tambahUserBaru(data) {
   var newId = "U" + ("000" + (maxNum + 1)).slice(-3);
   var hashedPass = hashPasswordGas(password);
   var nextRow = sheetUsers.getLastRow() + 1;
-  sheetUsers.getRange(nextRow, 1, 1, 5).setNumberFormat("@").setValues([[
+  sheetUsers.getRange(nextRow, 1, 1, 6).setNumberFormat("@").setValues([[
     newId,
     username,
     hashedPass,
     role,
-    namaLengkap
+    namaLengkap,
+    ""
   ]]);
   SpreadsheetApp.flush();
 
@@ -624,7 +625,8 @@ function tambahUserBaru(data) {
       id: newId,
       username: username,
       role: role,
-      namaLengkap: namaLengkap
+      namaLengkap: namaLengkap,
+      lastActive: ""
     }
   };
 }

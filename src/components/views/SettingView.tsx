@@ -190,10 +190,18 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
   const handleSaveSync = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedUrl = webAppUrlInput.trim();
+    if (cleanedUrl && !/^https?:\/\//i.test(cleanedUrl)) {
+      onShowToast?.('URL Web App harus diawali dengan https:// atau http://.', 'error', 'URL Tidak Valid');
+      return;
+    }
     onUpdateSyncConfig({
       ...syncConfig,
-      webAppUrl: webAppUrlInput.trim()
+      webAppUrl: cleanedUrl,
+      status: cleanedUrl ? 'connected' : 'disconnected'
     });
+    setWebAppUrlInput(cleanedUrl);
+    setIsWebAppUrlEditable(false);
     onShowToast?.('URL Google Apps Script berhasil disimpan.', 'success', 'Pengaturan Tersimpan');
   };
 

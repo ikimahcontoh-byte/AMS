@@ -52,6 +52,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => isSafeImageSrc(record?.fotoMeter) || isSafeImageSrc(record?.fotoUrl)
   );
+  const [photoRemoved, setPhotoRemoved] = useState(false);
   const [reason, setReason] = useState<string>('Salah ketik angka meter');
   const [customReason, setCustomReason] = useState<string>('');
   const [petugas, setPetugas] = useState<string>('Admin Air');
@@ -66,6 +67,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setMeterLalu(record.meterLalu);
       setIsEditMeterLalu(false);
       setFotoMeter(isSafeImageSrc(record.fotoMeter) || isSafeImageSrc(record.fotoUrl));
+      setPhotoRemoved(false);
       setReason('Salah ketik angka meter');
       setCustomReason('');
       setIsResetConfirmOpen(false);
@@ -125,6 +127,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
           setFotoMeter(canvas.toDataURL('image/jpeg', 0.65));
+          setPhotoRemoved(false);
         }
       };
       img.src = event.target?.result as string;
@@ -149,7 +152,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       meterKini,
       meterLalu,
       finalReason,
-      fotoMeter,
+      photoRemoved ? '' : fotoMeter,
       petugas
     );
     onClose();
@@ -386,7 +389,13 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               {fotoMeter && (
                 <button
                   type="button"
-                  onClick={() => setFotoMeter(undefined)}
+                  onClick={() => {
+                    setFotoMeter(undefined);
+                    setPhotoRemoved(true);
+                    if (fileInputRef.current) {
+                      fileInputRef.current.value = '';
+                    }
+                  }}
                   className="text-[11px] text-rose-400 hover:text-rose-300"
                 >
                   Hapus Foto

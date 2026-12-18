@@ -77,9 +77,3 @@ export function generateSetupGsCode(
     .replace(/var sample = \[[\s\S]*?\];/, () => `var sample = ${formatGsArray(pembayaranRows)};`)
     .replace(/var txData = \[[\s\S]*?\];/, () => `var txData = ${formatGsArray(transactionRows)};`);
 }
-
-export const WEBAPP_HTML_CODE = `<!DOCTYPE html>
-<html lang="id">
-<head><meta charset="UTF-8"><title>AIR Management System</title></head>
-<body><h3>AIR Management System API Aktif</h3></body>
-</html>`;
