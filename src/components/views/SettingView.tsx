@@ -118,6 +118,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
     ...settings,
     periodeAktif: formattedActivePeriode
   });
+  const [tarifInput, setTarifInput] = useState<string>(String(settings.tarifDefault ?? 0));
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [webAppUrlInput, setWebAppUrlInput] = useState(syncConfig.webAppUrl || '');
   const [isWebAppUrlEditable, setIsWebAppUrlEditable] = useState(false);
@@ -153,6 +154,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
       ...settings,
       periodeAktif: formatPeriode(settings.periodeAktif) || settings.periodeAktif
     });
+    setTarifInput(String(settings.tarifDefault ?? 0));
   }, [settings]);
 
   useEffect(() => {
@@ -181,7 +183,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
     e.preventDefault();
     onUpdateSettings({
       ...formSettings,
-      tarifDefault: Number(formSettings.tarifDefault) || 19000
+      tarifDefault: Number(tarifInput) || 0
     });
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
@@ -481,10 +483,16 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min="0"
-                step="500"
-                value={formSettings.tarifDefault}
-                onChange={(e) => setFormSettings({ ...formSettings, tarifDefault: Number(e.target.value) })}
+                step="1"
+                placeholder="0"
+                value={tarifInput}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                  if (e.target.value !== cleaned) e.target.value = cleaned;
+                  setTarifInput(cleaned);
+                }}
                 className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-lg font-bold text-cyan-300 font-mono tabular-nums outline-none"
                 required
               />

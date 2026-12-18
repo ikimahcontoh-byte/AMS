@@ -42,7 +42,9 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   onSaveRevision,
   onCancelTransaction
 }) => {
-  const [jumlahBayar, setJumlahBayar] = useState<number>(transaction?.jumlahBayar ?? 0);
+  const [jumlahBayar, setJumlahBayar] = useState<string>(
+    transaction?.jumlahBayar && transaction.jumlahBayar > 0 ? String(transaction.jumlahBayar) : ''
+  );
   const [metode, setMetode] = useState<string>(transaction?.metode ?? 'Tunai');
   const [kasir, setKasir] = useState<string>(transaction?.kasir ?? 'Admin Air');
   const [keterangan, setKeterangan] = useState<string>(transaction?.keterangan ?? '');
@@ -56,7 +58,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
 
   useEffect(() => {
     if (isOpen && transaction) {
-      setJumlahBayar(transaction.jumlahBayar);
+      setJumlahBayar(transaction.jumlahBayar > 0 ? String(transaction.jumlahBayar) : '');
       setMetode(transaction.metode);
       setKasir(transaction.kasir);
       setKeterangan(transaction.keterangan);
@@ -193,12 +195,16 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               </span>
               <input
                 type="number"
+                inputMode="numeric"
                 min="1"
                 max={maxBayar}
-                step="500"
+                step="1"
+                placeholder="0"
                 value={jumlahBayar}
                 onChange={(e) => {
-                  setJumlahBayar(Number(e.target.value));
+                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                  if (e.target.value !== cleaned) e.target.value = cleaned;
+                  setJumlahBayar(cleaned);
                   if (errorMsg) setErrorMsg(null);
                 }}
                 className={`w-full bg-slate-950 border-2 rounded-xl pl-12 pr-4 py-2.5 text-xl font-mono font-bold text-white text-right outline-none transition-colors ${
@@ -225,7 +231,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setJumlahBayar(maxBayar);
+                  setJumlahBayar(maxBayar > 0 ? String(maxBayar) : '');
                   if (errorMsg) setErrorMsg(null);
                 }}
                 className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 rounded-lg border border-slate-700 font-medium cursor-pointer"
@@ -238,7 +244,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                   type="button"
                   disabled={amt > maxBayar}
                   onClick={() => {
-                    setJumlahBayar(amt);
+                    setJumlahBayar(String(amt));
                     if (errorMsg) setErrorMsg(null);
                   }}
                   className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs text-slate-300 rounded-lg border border-slate-700 font-mono cursor-pointer"

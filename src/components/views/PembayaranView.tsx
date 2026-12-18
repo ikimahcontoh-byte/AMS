@@ -72,7 +72,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const sudahTerbayar = activeMeter ? (activeMeter.terbayar || 0) : 0;
   const sisaBelumDibayar = activeMeter ? activeMeter.sisaTagihan : (activeCustomer ? activeCustomer.tunggakan : 0);
 
-  const [inputBayar, setInputBayar] = useState<number>(sisaBelumDibayar);
+  const [inputBayar, setInputBayar] = useState<string>(String(sisaBelumDibayar));
   const [metode, setMetode] = useState<'Tunai' | 'Transfer'>('Tunai');
   const [kasir, setKasir] = useState(currentUserName || 'Admin Air');
   const [keterangan, setKeterangan] = useState('Pembayaran Air');
@@ -85,7 +85,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   }, [currentUserName]);
 
   useEffect(() => {
-    setInputBayar(sisaBelumDibayar);
+    setInputBayar(String(sisaBelumDibayar));
     setLastTransaction(null);
   }, [selectedId, sisaBelumDibayar]);
   const numBayar = Number(inputBayar) || 0;
@@ -301,10 +301,15 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 </span>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min="0"
-                  step="1000"
+                  step="1"
                   value={inputBayar}
-                  onChange={(e) => setInputBayar(Number(e.target.value))}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setInputBayar(cleaned);
+                  }}
                   placeholder="0"
                   className="w-full bg-slate-950 border-2 border-emerald-500/50 focus:border-emerald-400 rounded-xl pl-12 pr-4 py-2.5 text-xl font-bold text-emerald-400 font-mono tabular-nums outline-none text-right"
                   required
@@ -317,7 +322,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
               <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => setInputBayar(sisaBelumDibayar)}
+                  onClick={() => setInputBayar(String(sisaBelumDibayar))}
                   className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
                 >
                   Uang Pas
@@ -325,7 +330,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 {biayaAir > 0 && biayaAir !== sisaBelumDibayar && sisaBelumDibayar > 0 && (
                   <button
                     type="button"
-                    onClick={() => setInputBayar(biayaAir)}
+                    onClick={() => setInputBayar(String(biayaAir))}
                     className="bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
                   >
                     Bln Ini Saja
@@ -335,7 +340,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   <button
                     key={amt}
                     type="button"
-                    onClick={() => setInputBayar(amt)}
+                    onClick={() => setInputBayar(String(amt))}
                     className="bg-slate-950 hover:bg-slate-800 text-slate-300 text-xs font-mono py-1.5 px-2 rounded-lg border border-slate-800 truncate cursor-pointer"
                   >
                     {formatNumber(amt / 1000)}k

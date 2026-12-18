@@ -131,7 +131,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   };
 
   const meterLalu = activeCustomer ? activeCustomer.meterAwal : 0;
-  const numMeterKini = inputMeterKini === '' ? meterLalu : Number(inputMeterKini);
+  const numMeterKini = inputMeterKini === '' ? meterLalu : (Number(inputMeterKini) || 0);
   const pemakaian = Math.max(0, numMeterKini - meterLalu);
   const tarif = settings.tarifDefault;
   const biayaAir = pemakaian * tarif;
@@ -557,11 +557,16 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="any"
                   min={meterLalu}
                   value={inputMeterKini}
-                  onChange={(e) => setInputMeterKini(e.target.value)}
-                  placeholder={`Min: ${meterLalu}`}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setInputMeterKini(cleaned);
+                  }}
+                  placeholder="0"
                   className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl px-3 py-2 text-lg font-bold text-white font-mono tabular-nums outline-none text-right"
                   required
                 />

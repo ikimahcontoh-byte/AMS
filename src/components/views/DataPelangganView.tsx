@@ -65,9 +65,10 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   // Form states
   const [formId, setFormId] = useState('');
   const [formNama, setFormNama] = useState('');
-  const [formMeterAwal, setFormMeterAwal] = useState<number>(0);
-  const [formTunggakan, setFormTunggakan] = useState<number>(0);
+  const [formMeterAwal, setFormMeterAwal] = useState<string>('');
+  const [formTunggakan, setFormTunggakan] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState('');
+  const numFormTunggakan = Number(formTunggakan) || 0;
 
   // Auto-generate next ID like A009
   const getNextId = (offset = 0) => {
@@ -85,8 +86,8 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
     setEditingCustomer(null);
     setFormId(getNextId());
     setFormNama('');
-    setFormMeterAwal(0);
-    setFormTunggakan(0);
+    setFormMeterAwal('');
+    setFormTunggakan('');
     setErrorMsg('');
     setIsModalOpen(true);
   };
@@ -95,8 +96,8 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
     setEditingCustomer(customer);
     setFormId(customer.id);
     setFormNama(customer.nama);
-    setFormMeterAwal(customer.meterAwal);
-    setFormTunggakan(customer.tunggakan);
+    setFormMeterAwal(String(customer.meterAwal ?? 0));
+    setFormTunggakan(String(customer.tunggakan ?? 0));
     setErrorMsg('');
     setIsModalOpen(true);
   };
@@ -568,9 +569,16 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     min="0"
+                    step="any"
+                    placeholder="0"
                     value={formMeterAwal}
-                    onChange={(e) => setFormMeterAwal(Number(e.target.value))}
+                    onChange={(e) => {
+                      const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                      if (e.target.value !== cleaned) e.target.value = cleaned;
+                      setFormMeterAwal(cleaned);
+                    }}
                     className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none"
                   />
                   <span className="text-[10px] text-slate-400">Angka meteran awal (m³)</span>
@@ -582,10 +590,16 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min="0"
-                    step="1000"
+                    step="1"
+                    placeholder="0"
                     value={formTunggakan}
-                    onChange={(e) => setFormTunggakan(Number(e.target.value))}
+                    onChange={(e) => {
+                      const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                      if (e.target.value !== cleaned) e.target.value = cleaned;
+                      setFormTunggakan(cleaned);
+                    }}
                     className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none"
                   />
                   <span className="text-[10px] text-slate-400">Dalam Rupiah (Rp)</span>
@@ -595,8 +609,8 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
               <div className="p-3 bg-slate-900/80 rounded-xl border border-slate-700/60 text-xs text-slate-300">
                 <div className="flex justify-between items-center">
                   <span>Status Otomatis:</span>
-                  <span className={`font-bold font-mono px-2 py-0.5 rounded ${formTunggakan <= 0 ? 'text-emerald-400 bg-emerald-500/10' : 'text-rose-400 bg-rose-500/10'}`}>
-                    {formTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'}
+                  <span className={`font-bold font-mono px-2 py-0.5 rounded ${numFormTunggakan <= 0 ? 'text-emerald-400 bg-emerald-500/10' : 'text-rose-400 bg-rose-500/10'}`}>
+                    {numFormTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'}
                   </span>
                 </div>
               </div>

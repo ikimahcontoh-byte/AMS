@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Scale,
@@ -44,8 +44,6 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   onCancelPayment,
   onRevisePayment
 }) => {
-  if (!isOpen) return null;
-
   const displayPeriode = settings?.periodeAktif ? (formatPeriode(settings.periodeAktif) || settings.periodeAktif) : '';
   const scopedTransactions = displayPeriode ? filterTransactionsByPeriod(transactions, displayPeriode) : transactions;
   const activeTransactions = scopedTransactions.filter(t =>
@@ -53,9 +51,21 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   );
   const totalKasSistem = activeTransactions.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
 
-  const [targetCashInput, setTargetCashInput] = useState<number>(totalKasSistem);
+  const [targetCashInput, setTargetCashInput] = useState<string>(String(totalKasSistem));
   const [successMsg, setSuccessMsg] = useState('');
   const [txToCancel, setTxToCancel] = useState<PaymentTransaction | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      setTargetCashInput(String(totalKasSistem));
+      setSuccessMsg('');
+      setTxToCancel(null);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, totalKasSistem]);
+
+  if (!isOpen) return null;
 
   const numTarget = Number(targetCashInput) || 0;
   const selisih = totalKasSistem - numTarget;
@@ -135,17 +145,23 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
               <div className="relative">
                 <input
                   type="number"
-                  step="1000"
+                  inputMode="numeric"
+                  step="1"
                   min="0"
+                  placeholder="0"
                   value={targetCashInput}
-                  onChange={(e) => setTargetCashInput(Number(e.target.value) || 0)}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setTargetCashInput(cleaned);
+                  }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-base font-bold font-mono text-emerald-400 outline-none focus:border-cyan-400"
                 />
               </div>
               <div className="flex gap-1 mt-1">
                 <button
                   type="button"
-                  onClick={() => setTargetCashInput(totalKasSistem)}
+                  onClick={() => setTargetCashInput(String(totalKasSistem))}
                   className="text-[10px] text-cyan-400 hover:underline"
                 >
                   Samakan: {formatRupiah(totalKasSistem)}

@@ -46,8 +46,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   onSaveRevision,
   onResetRecord
 }) => {
-  const [meterKini, setMeterKini] = useState<number>(record?.meterKini ?? 0);
-  const [meterLalu, setMeterLalu] = useState<number>(record?.meterLalu ?? 0);
+  const [meterKini, setMeterKini] = useState<string>(record?.meterKini !== undefined ? String(record.meterKini) : '');
+  const [meterLalu, setMeterLalu] = useState<string>(record?.meterLalu !== undefined ? String(record.meterLalu) : '');
   const [isEditMeterLalu, setIsEditMeterLalu] = useState(false);
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => isSafeImageSrc(record?.fotoMeter) || isSafeImageSrc(record?.fotoUrl)
@@ -64,8 +64,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
   useEffect(() => {
     if (isOpen && record) {
-      setMeterKini(record.meterKini);
-      setMeterLalu(record.meterLalu);
+      setMeterKini(String(record.meterKini));
+      setMeterLalu(String(record.meterLalu));
       setIsEditMeterLalu(false);
       setFotoMeter(isSafeImageSrc(record.fotoMeter) || isSafeImageSrc(record.fotoUrl));
       setPhotoRemoved(false);
@@ -80,8 +80,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   if (!isOpen || !record) return null;
 
   // Computations
+  const numMeterKini = Number(meterKini) || 0;
+  const numMeterLalu = Number(meterLalu) || 0;
   const oldPemakaian = record.pemakaian || 0;
-  const newPemakaian = Math.max(0, meterKini - meterLalu);
+  const newPemakaian = Math.max(0, numMeterKini - numMeterLalu);
   const diffPemakaian = newPemakaian - oldPemakaian;
 
   const oldBiayaAir = record.biayaAir || 0;
@@ -94,7 +96,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const newStatus = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
 
   // Warnings
-  const isNegative = meterKini < meterLalu;
+  const isNegative = numMeterKini < numMeterLalu;
   const isSpike = newPemakaian > 40;
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() || 'Koreksi data' : reason;
@@ -193,7 +195,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     if (isNegative) {
-      setErrorMsg(`Angka Meter Kini (${meterKini}) tidak boleh lebih kecil dari Meter Lalu (${meterLalu})!`);
+      setErrorMsg(`Angka Meter Kini (${numMeterKini}) tidak boleh lebih kecil dari Meter Lalu (${numMeterLalu})!`);
       return;
     }
     if (!finalReason) {
@@ -203,8 +205,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
     onSaveRevision(
       record.id,
-      meterKini,
-      meterLalu,
+      numMeterKini,
+      numMeterLalu,
       finalReason,
       photoRemoved ? '' : fotoMeter,
       petugas
@@ -287,7 +289,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               <div>
                 <strong className="block font-bold">❌ Error: Meter Kini Lebih Kecil Dari Meter Lalu!</strong>
                 <span>
-                  Meter kini ({meterKini}) tidak boleh kurang dari meter lalu ({meterLalu}). Jika meteran fisik baru diganti atau direset, sesuaikan meter lalu terlebih dahulu.
+                  Meter kini ({numMeterKini}) tidak boleh kurang dari meter lalu ({numMeterLalu}). Jika meteran fisik baru diganti atau direset, sesuaikan meter lalu terlebih dahulu.
                 </span>
               </div>
             </div>
@@ -313,17 +315,23 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               {isEditMeterLalu ? (
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="any"
                   min="0"
+                  placeholder="0"
                   value={meterLalu}
-                  onChange={(e) => setMeterLalu(Number(e.target.value) || 0)}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setMeterLalu(cleaned);
+                  }}
                   className="w-full bg-slate-950 border-2 border-cyan-500/50 rounded-xl px-3 py-2 text-base font-bold text-white font-mono text-right"
                   required
                 />
               ) : (
                 <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex justify-between items-center">
                   <span className="font-mono text-base font-bold text-slate-300">
-                    {formatNumber(meterLalu)}
+                    {formatNumber(numMeterLalu)}
                   </span>
                   <span className="text-xs text-slate-500">m³ (Terkunci)</span>
                 </div>
@@ -340,10 +348,16 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="any"
                 min="0"
+                placeholder="0"
                 value={meterKini}
-                onChange={(e) => setMeterKini(Number(e.target.value) || 0)}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                  if (e.target.value !== cleaned) e.target.value = cleaned;
+                  setMeterKini(cleaned);
+                }}
                 className={`w-full bg-slate-950 border-2 rounded-xl px-3 py-2 text-lg font-bold font-mono text-right outline-none transition-colors ${
                   isNegative
                     ? 'border-rose-500 text-rose-300'
