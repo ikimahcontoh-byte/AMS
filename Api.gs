@@ -20,7 +20,7 @@
 var SESSION_TTL_SECONDS = 86400; // Sesi berlaku 24 jam
 var USER_ACTIVITY_CACHE_TTL_SECONDS = 180; // Tulis LAST_ACTIVE ke sheet maksimal 1x per 3 menit
 var LOGIN_MAX_FAILED_ATTEMPTS = 5;
-var LOGIN_LOCKOUT_SECONDS = 600; // 10 menit
+var LOGIN_LOCKOUT_SECONDS = 180; // 3 menit
 var MAX_DRIVE_BACKUPS = 5;
 
 function doGet(e) {
@@ -95,6 +95,19 @@ function doPost(e) {
       authRequired: true,
       message: "Sesi login tidak valid atau telah berakhir. Silakan login kembali."
     })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  // Tolak percobaan login yang sedang dalam masa lockout SEBELUM antre LockService
+  if (action === "login") {
+    var preLockStatus = isLoginRateLimited_(data && data.username);
+    if (preLockStatus.limited) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: false,
+        status: "error",
+        rateLimited: true,
+        message: "Terlalu banyak percobaan login gagal. Coba lagi dalam " + preLockStatus.waitMinutes + " menit."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
   }
 
   var lock = LockService.getScriptLock();
@@ -418,6 +431,21 @@ function getLoginFailState_(cache, failKey) {
   return { count: 0, expiresAt: 0 };
 }
 
+function isLoginRateLimited_(usernameInput) {
+  var username = String(usernameInput || "").trim();
+  if (!username) return { limited: false, waitMinutes: 0 };
+  try {
+    var cache = CacheService.getScriptCache();
+    var failKey = "AIR_LOGIN_FAIL_" + cacheKeyHash_(username);
+    var failState = getLoginFailState_(cache, failKey);
+    if (failState.count >= LOGIN_MAX_FAILED_ATTEMPTS) {
+      var waitMinutes = Math.max(1, Math.ceil((failState.expiresAt - Date.now()) / 60000));
+      return { limited: true, waitMinutes: waitMinutes };
+    }
+  } catch (e) {}
+  return { limited: false, waitMinutes: 0 };
+}
+
 function recordLoginFailure_(cache, failKey) {
   try {
     var nowMs = Date.now();
@@ -448,14 +476,14 @@ function loginUserApi(usernameInput, passwordInput) {
 
   var cache = CacheService.getScriptCache();
   var failKey = "AIR_LOGIN_FAIL_" + cacheKeyHash_(username);
-  var failState = getLoginFailState_(cache, failKey);
-  if (failState.count >= LOGIN_MAX_FAILED_ATTEMPTS) {
-    var waitMinutes = Math.max(1, Math.ceil((failState.expiresAt - Date.now()) / 60000));
+  var lockoutMinutes = Math.max(1, Math.ceil(LOGIN_LOCKOUT_SECONDS / 60));
+  var lockStatus = isLoginRateLimited_(username);
+  if (lockStatus.limited) {
     return {
       success: false,
       status: "error",
       rateLimited: true,
-      message: "Terlalu banyak percobaan login gagal. Coba lagi dalam " + waitMinutes + " menit."
+      message: "Terlalu banyak percobaan login gagal. Coba lagi dalam " + lockStatus.waitMinutes + " menit."
     };
   }
 
@@ -474,7 +502,7 @@ function loginUserApi(usernameInput, passwordInput) {
           status: "error",
           rateLimited: failCount >= LOGIN_MAX_FAILED_ATTEMPTS,
           message: failCount >= LOGIN_MAX_FAILED_ATTEMPTS
-            ? "Terlalu banyak percobaan login gagal. Coba lagi dalam 10 menit."
+            ? "Terlalu banyak percobaan login gagal. Coba lagi dalam " + lockoutMinutes + " menit."
             : "Username atau password salah."
         };
       }
@@ -516,7 +544,7 @@ function loginUserApi(usernameInput, passwordInput) {
     status: "error",
     rateLimited: unknownFailCount >= LOGIN_MAX_FAILED_ATTEMPTS,
     message: unknownFailCount >= LOGIN_MAX_FAILED_ATTEMPTS
-      ? "Terlalu banyak percobaan login gagal. Coba lagi dalam 10 menit."
+      ? "Terlalu banyak percobaan login gagal. Coba lagi dalam " + lockoutMinutes + " menit."
       : "Username atau password salah."
   };
 }
@@ -1217,7 +1245,8 @@ function sinkronkanSemuaDataDariApp(payload) {
       var pemakaian = rec.pemakaian !== undefined ? Math.max(0, Number(rec.pemakaian) || 0) : Math.max(0, meterKiniNum - meterLalu);
       var tarif = Number(rec.tarif) || defaultTarif;
       var biayaAir = rec.biayaAir !== undefined ? Number(rec.biayaAir) : (pemakaian * tarif);
-      var tunggakanLalu = Number(rec.tunggakanLalu) || 0;
+      var tunggakanLaluNum = Number(rec.tunggakanLalu);
+      var tunggakanLalu = isFinite(tunggakanLaluNum) ? tunggakanLaluNum : 0;
       var totalTagihan = rec.totalTagihan !== undefined ? Math.max(Number(rec.totalTagihan) || 0, biayaAir + tunggakanLalu) : (biayaAir + tunggakanLalu);
       var terbayar = Number(rec.terbayar) || 0;
       var sisaTagihan = rec.sisaTagihan !== undefined
@@ -1248,7 +1277,7 @@ function sinkronkanSemuaDataDariApp(payload) {
         '=IF(D' + row + '=""; ""; MAX(0; D' + row + '-C' + row + '))',
         '=SETTING!$B$1',
         '=IF(E' + row + '=""; ""; E' + row + '*F' + row + ')',
-        '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
+        meterKiniCell !== "" ? tunggakanLalu : '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
         '=IF(G' + row + '=""; H' + row + '; G' + row + '+H' + row + ')',
         statusFinal,
         fotoUrlFinal

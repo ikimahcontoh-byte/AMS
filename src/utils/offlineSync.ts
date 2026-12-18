@@ -38,7 +38,15 @@ export function loadOfflineQueue(): OfflineActionItem[] {
   }
 }
 
-export function saveOfflineQueue(items: OfflineActionItem[]): boolean {
+function dispatchStorageFull(queueLength: number, message: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('offline-storage-full', {
+      detail: { queueLength, message }
+    }));
+  }
+}
+
+export function saveOfflineQueue(items: OfflineActionItem[], emitQuotaEvent = true): boolean {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
     return true;
@@ -48,13 +56,11 @@ export function saveOfflineQueue(items: OfflineActionItem[]): boolean {
       err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
       err?.code === 22 ||
       err?.code === 1014;
-    if (isQuotaExceeded && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('offline-storage-full', {
-        detail: {
-          queueLength: items.length,
-          message: 'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.'
-        }
-      }));
+    if (isQuotaExceeded && emitQuotaEvent) {
+      dispatchStorageFull(
+        items.length,
+        'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.'
+      );
     }
     return false;
   }
@@ -117,14 +123,26 @@ export async function sendOrQueueAction(
 
   const enqueue = () => {
     const current = loadOfflineQueue();
-    current.push({
+    const item: OfflineActionItem = {
       id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
       payload: stamped,
       username: context.username,
       attempts: 0
-    });
-    saveOfflineQueue(current);
+    };
+    current.push(item);
+    const hasPhoto = Boolean(stamped.fotoMeter);
+    if (!saveOfflineQueue(current, !hasPhoto) && hasPhoto) {
+      const payloadWithoutPhoto = { ...stamped };
+      delete payloadWithoutPhoto.fotoMeter;
+      current[current.length - 1] = { ...item, payload: payloadWithoutPhoto };
+      if (saveOfflineQueue(current, true)) {
+        dispatchStorageFull(
+          current.length,
+          'Penyimpanan browser penuh. Data tetap disimpan ke antrean offline tanpa foto meter; segera hubungkan internet untuk sinkronisasi.'
+        );
+      }
+    }
   };
 
   if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
