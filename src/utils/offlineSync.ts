@@ -38,11 +38,25 @@ export function loadOfflineQueue(): OfflineActionItem[] {
   }
 }
 
-export function saveOfflineQueue(items: OfflineActionItem[]): void {
+export function saveOfflineQueue(items: OfflineActionItem[]): boolean {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
-  } catch {
-    // ignore storage errors
+    return true;
+  } catch (err: any) {
+    const isQuotaExceeded =
+      err?.name === 'QuotaExceededError' ||
+      err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err?.code === 22 ||
+      err?.code === 1014;
+    if (isQuotaExceeded && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('offline-storage-full', {
+        detail: {
+          queueLength: items.length,
+          message: 'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.'
+        }
+      }));
+    }
+    return false;
   }
 }
 

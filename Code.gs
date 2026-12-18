@@ -197,6 +197,24 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
   }
 }
 
+function pastikanKalkulasiBarisMeter_(sheetInput, row, expectedPemakaian, expectedBiayaAir, expectedTotalTagihan) {
+  var vals = sheetInput.getRange(row, 5, 1, 5).getValues()[0];
+  var checks = [
+    { col: 5, val: vals[0], expected: expectedPemakaian },
+    { col: 7, val: vals[2], expected: expectedBiayaAir },
+    { col: 9, val: vals[4], expected: expectedTotalTagihan }
+  ];
+  for (var i = 0; i < checks.length; i++) {
+    var c = checks[i];
+    var raw = c.val;
+    var isMissing = raw === "" || raw === null || raw === undefined;
+    var num = isMissing ? NaN : Number(raw);
+    if (isMissing || !isFinite(num) || Math.abs(num - c.expected) > 1e-6) {
+      sheetInput.getRange(row, c.col).setValue(c.expected);
+    }
+  }
+}
+
 function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetInput = ss.getSheetByName("INPUT METER");
@@ -274,6 +292,7 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter) {
   sheetInput.getRange(targetRow, 4).setValue(meterKini);
   sheetInput.getRange(targetRow, 8).setValue(tunggakanLalu);
   SpreadsheetApp.flush();
+  pastikanKalkulasiBarisMeter_(sheetInput, targetRow, pemakaian, biayaAir, totalTagihan);
 
   sinkronkanStatusPelanggan(
     ss,
@@ -372,8 +391,16 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   if (meterLaluValue !== "" && meterLaluValue !== null) meterLalu = Number(meterLaluValue) || 0;
   
   sheetInput.getRange(row, 4).setValue(meterKiniBaru);
+  sheetInput.getRange(row, 8).setValue(tunggakanLalu);
   SpreadsheetApp.flush();
-  var totalTagihan = Number(sheetInput.getRange(row, 9).getValue()) || 0;
+
+  var pemakaianBaru = Math.max(0, meterKiniBaru - meterLalu);
+  var tarifSheet = Number(sheetInput.getRange(row, 6).getValue());
+  var tarifAktif = (isFinite(tarifSheet) && tarifSheet > 0) ? tarifSheet : getTarifDefault();
+  var biayaAirBaru = pemakaianBaru * tarifAktif;
+  var totalTagihan = biayaAirBaru + tunggakanLalu;
+  pastikanKalkulasiBarisMeter_(sheetInput, row, pemakaianBaru, biayaAirBaru, totalTagihan);
+
   var sisaLama = 0;
   if (sheetPelanggan) {
     var customerRows = sheetPelanggan.getDataRange().getValues();
@@ -386,7 +413,6 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   }
   var sudahDibayar = Math.max(0, totalLama - sisaLama);
   var sisaBaru = Math.max(0, totalTagihan - sudahDibayar);
-  sheetInput.getRange(row, 8).setValue(tunggakanLalu);
   sinkronkanStatusPelanggan(
     ss,
     idPelanggan,

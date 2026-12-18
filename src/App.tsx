@@ -371,8 +371,20 @@ export default function App() {
         `Data tidak tersimpan (${detail?.action || 'aksi'})`
       );
     };
+    const handleStorageFull = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      showToast(
+        detail?.message || 'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.',
+        'error',
+        'Penyimpanan Perangkat Penuh'
+      );
+    };
     window.addEventListener('offline-rejected', handleRejected);
-    return () => window.removeEventListener('offline-rejected', handleRejected);
+    window.addEventListener('offline-storage-full', handleStorageFull);
+    return () => {
+      window.removeEventListener('offline-rejected', handleRejected);
+      window.removeEventListener('offline-storage-full', handleStorageFull);
+    };
   }, [showToast]);
 
   useEffect(() => {

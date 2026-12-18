@@ -18,6 +18,10 @@
  */
 
 var SESSION_TTL_SECONDS = 86400; // Sesi berlaku 24 jam
+var USER_ACTIVITY_CACHE_TTL_SECONDS = 180; // Tulis LAST_ACTIVE ke sheet maksimal 1x per 3 menit
+var LOGIN_MAX_FAILED_ATTEMPTS = 5;
+var LOGIN_LOCKOUT_SECONDS = 600; // 10 menit
+var MAX_DRIVE_BACKUPS = 5;
 
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || "getAllData";
@@ -113,7 +117,10 @@ function doPost(e) {
     } else if (action === "logout") {
       var logoutSession = getSessionByToken(token);
       try {
-        if (logoutSession && logoutSession.username) setUserOffline(logoutSession.username);
+        if (logoutSession && logoutSession.username) {
+          setUserOffline(logoutSession.username);
+          clearUserActivityCache_(logoutSession.username);
+        }
       } finally {
         revokeSessionToken(token);
       }
@@ -328,15 +335,37 @@ function ensureUsersSheet(ss) {
   return sheet;
 }
 
-function touchUserActivity(username) {
+function cacheKeyHash_(value) {
+  return hashPasswordGas(String(value || "").trim().toLowerCase()).slice(7, 39);
+}
+
+function clearUserActivityCache_(username) {
+  var cleanUsername = String(username || "").trim().toLowerCase();
+  if (!cleanUsername) return;
+  try {
+    CacheService.getScriptCache().remove("AIR_ACT_" + cacheKeyHash_(cleanUsername));
+  } catch (e) {}
+}
+
+function touchUserActivity(username, forceWrite) {
   var cleanUsername = String(username || "").trim().toLowerCase();
   if (!cleanUsername) return "";
+  var cacheKey = "AIR_ACT_" + cacheKeyHash_(cleanUsername);
+  if (!forceWrite) {
+    try {
+      var cached = CacheService.getScriptCache().get(cacheKey);
+      if (cached) return cached;
+    } catch (eCacheGet) {}
+  }
   var sheetUsers = ensureUsersSheet(SpreadsheetApp.getActiveSpreadsheet());
   var rows = sheetUsers.getDataRange().getValues();
   var lastActive = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd'T'HH:mm:ss'+07:00'");
   for (var i = 1; i < rows.length; i++) {
     if (String(rows[i][1] || "").trim().toLowerCase() === cleanUsername) {
       sheetUsers.getRange(i + 1, 6).setNumberFormat("@").setValue(lastActive);
+      try {
+        CacheService.getScriptCache().put(cacheKey, lastActive, USER_ACTIVITY_CACHE_TTL_SECONDS);
+      } catch (eCachePut) {}
       return lastActive;
     }
   }
@@ -356,14 +385,54 @@ function hashPasswordGas(rawPassword) {
   return "sha256:" + hex;
 }
 
+function constantTimeEquals_(a, b) {
+  var strA = String(a || "");
+  var strB = String(b || "");
+  var diff = strA.length ^ strB.length;
+  var len = Math.max(strA.length, strB.length);
+  for (var i = 0; i < len; i++) {
+    diff |= (strA.charCodeAt(i) || 0) ^ (strB.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
 function verifyPasswordGas(inputPassword, storedCellValue) {
   var stored = String(storedCellValue || "").trim();
   var candidate = String(inputPassword || "");
   if (!stored || !candidate) return false;
   if (stored.indexOf("sha256:") === 0) {
-    return hashPasswordGas(candidate) === stored;
+    return constantTimeEquals_(hashPasswordGas(candidate), stored);
   }
-  return candidate === stored;
+  return constantTimeEquals_(candidate, stored);
+}
+
+function getLoginFailState_(cache, failKey) {
+  try {
+    var raw = cache.get(failKey);
+    if (!raw) return { count: 0, expiresAt: 0 };
+    var parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.count === "number" && parsed.expiresAt > Date.now()) {
+      return parsed;
+    }
+  } catch (e) {}
+  return { count: 0, expiresAt: 0 };
+}
+
+function recordLoginFailure_(cache, failKey) {
+  try {
+    var nowMs = Date.now();
+    var state = getLoginFailState_(cache, failKey);
+    var nextCount = state.count + 1;
+    var expiresAt = state.expiresAt > nowMs ? state.expiresAt : (nowMs + LOGIN_LOCKOUT_SECONDS * 1000);
+    if (nextCount >= LOGIN_MAX_FAILED_ATTEMPTS) {
+      expiresAt = nowMs + LOGIN_LOCKOUT_SECONDS * 1000;
+    }
+    var ttl = Math.max(1, Math.ceil((expiresAt - nowMs) / 1000));
+    cache.put(failKey, JSON.stringify({ count: nextCount, expiresAt: expiresAt }), ttl);
+    return nextCount;
+  } catch (e) {
+    return 0;
+  }
 }
 
 function loginUserApi(usernameInput, passwordInput) {
@@ -377,6 +446,19 @@ function loginUserApi(usernameInput, passwordInput) {
     };
   }
 
+  var cache = CacheService.getScriptCache();
+  var failKey = "AIR_LOGIN_FAIL_" + cacheKeyHash_(username);
+  var failState = getLoginFailState_(cache, failKey);
+  if (failState.count >= LOGIN_MAX_FAILED_ATTEMPTS) {
+    var waitMinutes = Math.max(1, Math.ceil((failState.expiresAt - Date.now()) / 60000));
+    return {
+      success: false,
+      status: "error",
+      rateLimited: true,
+      message: "Terlalu banyak percobaan login gagal. Coba lagi dalam " + waitMinutes + " menit."
+    };
+  }
+
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetUsers = ensureUsersSheet(ss);
   var rows = sheetUsers.getDataRange().getValues();
@@ -386,11 +468,25 @@ function loginUserApi(usernameInput, passwordInput) {
     if (rowUser && rowUser.toLowerCase() === username.toLowerCase()) {
       var storedPass = rows[i][2];
       if (!verifyPasswordGas(password, storedPass)) {
+        var failCount = recordLoginFailure_(cache, failKey);
         return {
           success: false,
           status: "error",
-          message: "Username atau password salah."
+          rateLimited: failCount >= LOGIN_MAX_FAILED_ATTEMPTS,
+          message: failCount >= LOGIN_MAX_FAILED_ATTEMPTS
+            ? "Terlalu banyak percobaan login gagal. Coba lagi dalam 10 menit."
+            : "Username atau password salah."
         };
+      }
+
+      try {
+        cache.remove(failKey);
+      } catch (eClearFail) {}
+
+      // Otomatis tingkatkan password plaintext lama ke format sha256: saat login berhasil
+      var storedStr = String(storedPass || "").trim();
+      if (storedStr && storedStr.indexOf("sha256:") !== 0) {
+        sheetUsers.getRange(i + 1, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
       }
 
       var roleRaw = String(rows[i][3] || "petugas").trim().toLowerCase();
@@ -401,7 +497,8 @@ function loginUserApi(usernameInput, passwordInput) {
         role: role,
         namaLengkap: String(rows[i][4] || rowUser)
       };
-      userObj.lastActive = touchUserActivity(rowUser);
+      userObj.lastActive = touchUserActivity(rowUser, true);
+      SpreadsheetApp.flush();
 
       var token = createSessionToken(userObj);
       return {
@@ -413,10 +510,14 @@ function loginUserApi(usernameInput, passwordInput) {
     }
   }
 
+  var unknownFailCount = recordLoginFailure_(cache, failKey);
   return {
     success: false,
     status: "error",
-    message: "Username atau password salah."
+    rateLimited: unknownFailCount >= LOGIN_MAX_FAILED_ATTEMPTS,
+    message: unknownFailCount >= LOGIN_MAX_FAILED_ATTEMPTS
+      ? "Terlalu banyak percobaan login gagal. Coba lagi dalam 10 menit."
+      : "Username atau password salah."
   };
 }
 
@@ -862,6 +963,7 @@ function forceLogoutUserApi_(data, actor) {
 
   revokeSessionsForUsername(foundUsername);
   sheet.getRange(rowIndex, 6).setNumberFormat("@").setValue("Offline");
+  clearUserActivityCache_(foundUsername);
   SpreadsheetApp.flush();
 
   return {
@@ -1006,10 +1108,11 @@ function sinkronkanSemuaDataDariApp(payload) {
     }
   }
 
-  // H4: Buat salinan backup di Drive sebelum menimpa sheet produksi
+  // H4: Buat salinan backup di Drive sebelum menimpa sheet produksi (simpan maksimal 5 terbaru)
   try {
     var stampBackup = Utilities.formatDate(new Date(), "GMT+7", "yyyyMMdd-HHmmss");
     DriveApp.getFileById(ss.getId()).makeCopy("BACKUP_AIR_" + stampBackup);
+    bersihkanBackupDriveLama_(MAX_DRIVE_BACKUPS);
   } catch (errBackup) {}
 
   // 1. Update SETTING (pastikan B3 disimpan sebagai teks agar tidak berubah menjadi ISO Date)
@@ -1107,7 +1210,8 @@ function sinkronkanSemuaDataDariApp(payload) {
         .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
     }
 
-    var mRows = meterRecords.map(function(rec) {
+    var mRows = meterRecords.map(function(rec, idx) {
+      var row = idx + 2;
       var meterLalu = Number(rec.meterLalu) || 0;
       var meterKiniNum = (rec.meterKini !== undefined && rec.meterKini !== "") ? Number(rec.meterKini) : meterLalu;
       var pemakaian = rec.pemakaian !== undefined ? Math.max(0, Number(rec.pemakaian) || 0) : Math.max(0, meterKiniNum - meterLalu);
@@ -1131,20 +1235,21 @@ function sinkronkanSemuaDataDariApp(payload) {
       if (rawFoto.indexOf("data:image/") === 0 && typeof simpanFotoMeterKeDrive === "function") {
         var uploadedUrl = simpanFotoMeterKeDrive(rec.id, rec.nama, cleanPeriode, rawFoto);
         if (uploadedUrl) fotoUrlFinal = uploadedUrl;
-      } else if (rawFoto.indexOf("http") === 0) {
+      } else if (/^https?:\/\//i.test(rawFoto)) {
         fotoUrlFinal = rawFoto;
       }
 
+      // Pertahankan formula resmi pada kolom B, C, E, F, G, H, I (pemisah ';' sesuai Setup.gs & addCustomerApi)
       return [
         rec.id,
-        rec.nama,
-        meterLalu,
+        '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;2;FALSE); "")',
+        '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;3;FALSE); 0)',
         meterKiniCell,
-        pemakaian,
-        tarif,
-        biayaAir,
-        tunggakanLalu,
-        totalTagihan,
+        '=IF(D' + row + '=""; ""; MAX(0; D' + row + '-C' + row + '))',
+        '=SETTING!$B$1',
+        '=IF(E' + row + '=""; ""; E' + row + '*F' + row + ')',
+        '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
+        '=IF(G' + row + '=""; H' + row + '; G' + row + '+H' + row + ')',
         statusFinal,
         fotoUrlFinal
       ];
@@ -1216,6 +1321,32 @@ function sinkronkanSemuaDataDariApp(payload) {
     periodeAktif: cleanPeriode,
     message: "Berhasil sinkronisasi " + customers.length + " pelanggan, " + meterRecords.length + " meter, dan " + transactionRows.length + " transaksi/penyesuaian (Periode: " + cleanPeriode + ") ke Google Sheets!"
   };
+}
+
+function bersihkanBackupDriveLama_(maxKeep) {
+  var limit = Math.max(1, Number(maxKeep) || MAX_DRIVE_BACKUPS);
+  var filesIter = DriveApp.searchFiles("title contains 'BACKUP_AIR_' and trashed = false");
+  var backups = [];
+  while (filesIter.hasNext()) {
+    var file = filesIter.next();
+    if (/^BACKUP_AIR_\d{8}-\d{6}$/.test(file.getName())) {
+      backups.push({
+        file: file,
+        createdMs: file.getDateCreated ? file.getDateCreated().getTime() : 0,
+        name: file.getName()
+      });
+    }
+  }
+  if (backups.length <= limit) return;
+  backups.sort(function(a, b) {
+    if (b.createdMs !== a.createdMs) return b.createdMs - a.createdMs;
+    return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0);
+  });
+  for (var i = limit; i < backups.length; i++) {
+    try {
+      backups[i].file.setTrashed(true);
+    } catch (errTrash) {}
+  }
 }
 
 function formatPeriodeSheet(val) {

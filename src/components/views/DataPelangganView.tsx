@@ -206,10 +206,26 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       }
     }
 
-    onBulkAddCustomers(bulkParsedPreview, bulkReplaceAll);
-    setIsBulkModalOpen(false);
-    setBulkInputText('');
-    onShowToast?.(`Berhasil memasukkan ${bulkParsedPreview.length} data pelanggan!`, 'success');
+    const executeBulkSave = () => {
+      onBulkAddCustomers(bulkParsedPreview, bulkReplaceAll);
+      setIsBulkModalOpen(false);
+      setBulkInputText('');
+      setBulkParsedPreview([]);
+      onShowToast?.(`Berhasil memasukkan ${bulkParsedPreview.length} data pelanggan!`, 'success');
+    };
+
+    if (bulkReplaceAll && onRequestConfirm) {
+      onRequestConfirm(
+        'Gantikan Seluruh Data Pelanggan?',
+        `Anda akan menggantikan seluruh ${customers.length} data pelanggan saat ini dengan ${bulkParsedPreview.length} data baru. Data pelanggan lama dan catatan meter yang tidak tercantum akan ditimpa.`,
+        executeBulkSave,
+        'Ya, Timpa Semua Data',
+        true
+      );
+      return;
+    }
+
+    executeBulkSave();
   };
 
   const handleSave = (e: React.FormEvent) => {

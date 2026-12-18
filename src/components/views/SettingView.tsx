@@ -183,6 +183,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
     e.preventDefault();
     onUpdateSettings({
       ...formSettings,
+      periodeAktif: formattedActivePeriode,
       tarifDefault: Number(tarifInput) || 0
     });
     setSavedSuccess(true);
@@ -518,10 +519,14 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={formSettings.periodeAktif}
-                  onChange={(e) => setFormSettings({ ...formSettings, periodeAktif: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white outline-none"
+                  value={formattedActivePeriode}
+                  readOnly
+                  aria-readonly="true"
+                  className="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-400 cursor-not-allowed outline-none"
                 />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Gunakan menu Ganti Bulan untuk tutup periode.
+                </p>
               </div>
             </div>
 
