@@ -84,11 +84,16 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     () => getMeterPhotoSrc(activeMeterRecord)
   );
   const [photoRemoved, setPhotoRemoved] = useState(false);
+  const [photoErrorMsg, setPhotoErrorMsg] = useState('');
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevMeterStateRef = useRef<{ id: string; isRecorded: boolean }>({
+    id: selectedCustomerId,
+    isRecorded: Boolean(activeMeterRecord?.isRecorded)
+  });
 
   useEffect(() => {
     if (initialSelectedCustomerId) {
@@ -96,12 +101,31 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     }
   }, [initialSelectedCustomerId]);
 
+  useEffect(() => {
+    const currentRecorded = Boolean(activeMeterRecord?.isRecorded);
+    if (
+      prevMeterStateRef.current.id === selectedCustomerId &&
+      prevMeterStateRef.current.isRecorded &&
+      !currentRecorded
+    ) {
+      setInputMeterKini('');
+      setFotoMeter(undefined);
+      setPhotoRemoved(false);
+      setPhotoErrorMsg('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+    prevMeterStateRef.current = { id: selectedCustomerId, isRecorded: currentRecorded };
+  }, [selectedCustomerId, activeMeterRecord?.isRecorded]);
+
   const handleSelectCustomer = (id: string) => {
     setSelectedCustomerId(id);
     const m = meterRecords.find(rec => rec.id === id);
     setInputMeterKini(m && m.isRecorded ? String(m.meterKini) : '');
     setFotoMeter(getMeterPhotoSrc(m));
     setPhotoRemoved(false);
+    setPhotoErrorMsg('');
     setSaveSuccessMsg('');
     setSaveErrorMsg('');
   };
@@ -118,41 +142,97 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const isMeterSmaller = inputMeterKini !== '' && numMeterKini < meterLalu;
 
   const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
+    const resetInput = () => {
+      inputEl.value = '';
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    };
+
+    const reportPhotoError = (message: string) => {
+      setPhotoErrorMsg(message);
+      resetInput();
+      if (onShowToast) {
+        onShowToast(message, 'warning', 'Foto Tidak Valid');
+      }
+    };
+
+    const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
+    const isRasterImageMime = mime.startsWith('image/') && mime !== 'image/svg+xml';
+    const isRasterImageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
+    if (!isRasterImageMime && !(mime === '' && isRasterImageExt)) {
+      reportPhotoError('File yang dipilih bukan gambar. Pilih foto berformat JPG, PNG, atau WebP.');
+      return;
+    }
+
+    setPhotoErrorMsg('');
     const reader = new FileReader();
+    reader.onerror = () => {
+      reportPhotoError('Gagal membaca file gambar. Silakan coba pilih foto lain.');
+    };
     reader.onload = (event) => {
+      const result = event.target?.result;
+      if (typeof result !== 'string') {
+        reportPhotoError('Data gambar tidak valid. Silakan coba pilih foto lain.');
+        return;
+      }
       const img = new Image();
+      img.onerror = () => {
+        reportPhotoError('Gambar gagal dimuat atau rusak. Silakan pilih file foto yang lain.');
+      };
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const maxDim = 600;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > maxDim) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
+        try {
+          const maxDim = 480;
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            reportPhotoError('Dimensi gambar tidak valid. Silakan pilih foto lain.');
+            return;
           }
-        } else {
-          if (height > maxDim) {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
 
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reportPhotoError('Gagal memproses gambar di browser. Silakan coba lagi.');
+            return;
+          }
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.65);
+          const compressed = canvas.toDataURL('image/jpeg', 0.52);
+          if (!compressed || !compressed.startsWith('data:image/jpeg')) {
+            reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
+            return;
+          }
+
           setFotoMeter(compressed);
           setPhotoRemoved(false);
+          setPhotoErrorMsg('');
+          resetInput();
+        } catch {
+          reportPhotoError('Terjadi kesalahan saat memproses gambar. Silakan pilih foto lain.');
         }
       };
-      img.src = event.target?.result as string;
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
@@ -160,6 +240,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const handleRemovePhoto = () => {
     setFotoMeter(undefined);
     setPhotoRemoved(true);
+    setPhotoErrorMsg('');
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -531,7 +612,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                     ref={fileInputRef}
                     type="file"
                     accept="image/*"
-                    capture="environment"
                     onChange={handlePhotoCapture}
                     className="hidden"
                     id="camera-input-meter"
@@ -544,6 +624,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                     <span>Ambil Foto / Pilih Gambar</span>
                   </label>
                 </div>
+              )}
+
+              {photoErrorMsg && (
+                <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+                  <span>{photoErrorMsg}</span>
+                </p>
               )}
             </div>
 

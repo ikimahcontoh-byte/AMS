@@ -53,6 +53,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
     () => isSafeImageSrc(record?.fotoMeter) || isSafeImageSrc(record?.fotoUrl)
   );
   const [photoRemoved, setPhotoRemoved] = useState(false);
+  const [photoErrorMsg, setPhotoErrorMsg] = useState<string | null>(null);
   const [reason, setReason] = useState<string>('Salah ketik angka meter');
   const [customReason, setCustomReason] = useState<string>('');
   const [petugas, setPetugas] = useState<string>('Admin Air');
@@ -68,6 +69,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setIsEditMeterLalu(false);
       setFotoMeter(isSafeImageSrc(record.fotoMeter) || isSafeImageSrc(record.fotoUrl));
       setPhotoRemoved(false);
+      setPhotoErrorMsg(null);
       setReason('Salah ketik angka meter');
       setCustomReason('');
       setIsResetConfirmOpen(false);
@@ -99,38 +101,90 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
   // Photo handlers
   const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
+    const resetInput = () => {
+      inputEl.value = '';
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    };
+
+    const reportPhotoError = (message: string) => {
+      setPhotoErrorMsg(message);
+      resetInput();
+    };
+
+    const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
+    const isRasterImageMime = mime.startsWith('image/') && mime !== 'image/svg+xml';
+    const isRasterImageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
+    if (!isRasterImageMime && !(mime === '' && isRasterImageExt)) {
+      reportPhotoError('File yang dipilih bukan gambar. Pilih foto berformat JPG, PNG, atau WebP.');
+      return;
+    }
+
+    setPhotoErrorMsg(null);
     const reader = new FileReader();
+    reader.onerror = () => {
+      reportPhotoError('Gagal membaca file gambar. Silakan coba pilih foto lain.');
+    };
     reader.onload = (event) => {
+      const result = event.target?.result;
+      if (typeof result !== 'string') {
+        reportPhotoError('Data gambar tidak valid. Silakan coba pilih foto lain.');
+        return;
+      }
       const img = new Image();
+      img.onerror = () => {
+        reportPhotoError('Gambar gagal dimuat atau rusak. Silakan pilih file foto yang lain.');
+      };
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const maxDim = 600;
-        let width = img.width;
-        let height = img.height;
-        if (width > height) {
-          if (width > maxDim) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
+        try {
+          const maxDim = 480;
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            reportPhotoError('Dimensi gambar tidak valid. Silakan pilih foto lain.');
+            return;
           }
-        } else {
-          if (height > maxDim) {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
           }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reportPhotoError('Gagal memproses gambar di browser. Silakan coba lagi.');
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
-          setFotoMeter(canvas.toDataURL('image/jpeg', 0.65));
+          const compressed = canvas.toDataURL('image/jpeg', 0.52);
+          if (!compressed || !compressed.startsWith('data:image/jpeg')) {
+            reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
+            return;
+          }
+          setFotoMeter(compressed);
           setPhotoRemoved(false);
+          setPhotoErrorMsg(null);
+          resetInput();
+        } catch {
+          reportPhotoError('Terjadi kesalahan saat memproses gambar. Silakan pilih foto lain.');
         }
       };
-      img.src = event.target?.result as string;
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
@@ -392,6 +446,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                   onClick={() => {
                     setFotoMeter(undefined);
                     setPhotoRemoved(true);
+                    setPhotoErrorMsg(null);
                     if (fileInputRef.current) {
                       fileInputRef.current.value = '';
                     }
@@ -434,11 +489,17 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/*"
-              capture="environment"
               onChange={handlePhotoCapture}
               className="hidden"
               id="camera-revision"
             />
+
+            {photoErrorMsg && (
+              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+                <span>{photoErrorMsg}</span>
+              </p>
+            )}
           </div>
 
           {/* Alasan Revisi */}

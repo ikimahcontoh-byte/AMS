@@ -4,4 +4,4 @@
 
 ## Website
 
-- [AIR Management System](https://air-rev.pages.dev/): Application entry point.
+- [AIR Management System](/): Application entry point.

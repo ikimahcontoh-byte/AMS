@@ -473,6 +473,9 @@ function batalCatatMeter(idPelanggan, alasan) {
   var sudahDibayar = Math.max(0, totalTagihan - sisaTagihanSaatIni);
   var tunggakanSetelahBatal = Math.max(0, tunggakanLalu - sudahDibayar);
   sheetInput.getRange(row, 4).setValue("");
+  if (sheetInput.getMaxColumns() >= 11) {
+    sheetInput.getRange(row, 11).setValue("");
+  }
   SpreadsheetApp.flush();
   sinkronkanStatusPelanggan(
     ss,
