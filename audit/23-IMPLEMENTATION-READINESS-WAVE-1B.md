@@ -103,7 +103,9 @@ Status lifecycle:
 - **RECOVERED**: before-state dipulihkan dan diverifikasi setelah operasi gagal; bukan sukses operasi.
 - **MANUAL_REVIEW**: bukti tidak cukup atau ada konflik; sticky dan tidak boleh diproses otomatis.
 
-PREPARED yang gagal ditulis/di-flush/dibaca kembali atau checksum/capacity tidak lolos menghentikan mutasi. COMMITTED gagal ditulis tetapi after-state terverifikasi hanya boleh mencoba finalisasi status, bukan mengulang write efek. COMMITTED yang gagal dibaca atau diverifikasi masuk status tidak pasti/RECOVERY_REQUIRED atau MANUAL_REVIEW.
+Hanya tujuh nilai di atas merupakan status lifecycle journal. Istilah seperti `pending`, `conflict`, `LOCK_TIMEOUT`, `BELUM DIPUTUSKAN`, `BELUM LULUS`, dan `BELUM DIUJI` pada dokumen ini menjelaskan respons, kondisi, keputusan, atau hasil pengujian; istilah tersebut bukan status lifecycle journal.
+
+PREPARED yang gagal ditulis/di-flush/dibaca kembali atau checksum/capacity tidak lolos menghentikan mutasi. Jika penulisan atau pembacaan ulang status COMMITTED gagal, operasi tidak boleh menghasilkan respons sukses dan side effect bisnis tidak boleh diulang. Gunakan VERIFYING atau RECOVERY_REQUIRED selama pemeriksaan lanjutan masih dapat dilakukan dengan jurnal dan after-state yang tepercaya; bila jurnal rusak/tidak dapat dibaca, bukti tidak cukup, atau pemulihan tidak aman, gunakan MANUAL_REVIEW.
 
 Checksum canonical harus mencakup field ledger/snapshot dan schema version. Snapshot inline cocok untuk payload kecil; snapshot Drive memerlukan manifest, digest, dan pointer terverifikasi. Kapasitas terminal, snapshot maksimum, retensi, arsip, dan backup cadangan belum ditentukan dan harus disetujui.
 
