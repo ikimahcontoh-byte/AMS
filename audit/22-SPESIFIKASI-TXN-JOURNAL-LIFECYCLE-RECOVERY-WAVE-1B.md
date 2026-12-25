@@ -144,9 +144,8 @@ Metadata journal menjawab “siapa mencoba operasi apa, kapan, dengan identitas/
 |---|---|---|---|---|
 | None | Preflight valid dan identitas/fingerprint belum ada | `PREPARED` | Tulis jurnal, flush, read-back, validasi | Pending dengan `retryable:true`, `nextAction:"STATUS_OR_RECOVERY"` |
 | PREPARED | PREPARED tidak terverifikasi atau journal rusak | Stop; `MANUAL_REVIEW` bila bukti tidak cukup | Tidak ada mutasi bisnis | Fail-closed, bukan sukses |
-| PREPARED | PREPARED valid | APPLYING | Mulai tahap write terdaftar | Pending |
-| PREPARED | PREPARED valid, belum ada side effect, dan proses berhenti tanpa percobaan lanjut | Tetap `PREPARED` | Baca status atau jelaskan resume terotorisasi; jangan apply otomatis | Pending: `retryable:true`, `nextAction:"STATUS_OR_RECOVERY"` |
-| PREPARED | PREPARED valid, belum ada side effect, target masih before, dan resume eksplisit atas ID/fingerprint sama diterima | `APPLYING` | Lanjutkan tahap pertama sekali, setelah preflight ulang | Pending |
+| PREPARED | PREPARED tervalidasi dan terdapat repeat-only request atau hanya pemeriksaan operasi aktif | Tetap `PREPARED` | Hanya baca/statuskan record menggunakan `operationId`/fingerprint yang sama; jangan memulai tahap write dan jangan membuat `operationId` baru | Pending: `retryable:true`, `nextAction:"STATUS_OR_RECOVERY"` |
+| PREPARED | Resume eksplisit diterima dengan `operationId` dan fingerprint yang sama | `APPLYING` | Membaca ulang journal, target, dan `beforeSnapshot`; jika seluruh bukti valid, mulai tahap write terdaftar sekali | Pending |
 | PREPARED | PREPARED valid, belum ada side effect, target masih before, dan kebijakan membatalkan intent lama secara terotorisasi | `RECOVERED` | Tutup intent; tidak menulis target bisnis | Gagal/tidak sukses; status recovered; tidak ada mutasi bisnis |
 | PREPARED | PREPARED valid tetapi target sudah berubah atau pending lama tidak dapat diklasifikasikan | `RECOVERY_REQUIRED` atau `MANUAL_REVIEW` | Hentikan; klasifikasikan; tidak membuat intent baru | Pending atau manual review menurut bukti |
 | APPLYING | Write semua tahap belum selesai atau hasil sebagian | APPLYING atau RECOVERY_REQUIRED | Hentikan write lanjutan; klasifikasi before/after | Pending/ambigu |
