@@ -26,7 +26,11 @@ function validateInput(input: CanonicalEnvelopeInput): void {
   }
   if (!Array.isArray(input.fields)) throw new TypeError('fields wajib array');
   const names = new Set<string>();
-  for (const field of input.fields) {
+  for (let index = 0; index < input.fields.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(input.fields, index)) {
+      throw new TypeError(`fields tidak boleh memiliki slot kosong: ${index}`);
+    }
+    const field = input.fields[index];
     if (!Array.isArray(field) || field.length !== 2 || typeof field[0] !== 'string' || field[0].length === 0) {
       throw new TypeError('setiap field wajib berupa pasangan [nama, nilai]');
     }

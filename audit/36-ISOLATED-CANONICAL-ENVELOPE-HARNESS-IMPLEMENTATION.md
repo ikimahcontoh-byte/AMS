@@ -79,3 +79,12 @@ The Vitest parity harness evaluates the Apps Script source in a Node VM with a t
 The generic envelope deliberately performs no Unicode normalization or trimming. Added metamorphic tests assert that NFC and NFD inputs remain distinct and that surrounding spaces are preserved. Operation-specific adapters may normalize only fields whose business contract explicitly requires it.
 
 JSON serialization maps numeric negative zero and positive zero to the same canonical text. Business money fields must therefore remain strictly validated integer digit strings (as specified in #33), rather than relying on generic JavaScript number serialization.
+
+
+## 8. Sparse-array parity defect found and closed at source level
+
+A follow-up review found a JavaScript edge case not covered by the original vectors: `Array.prototype.map` and `forEach` skip sparse array slots, but spreading a sparse mapped array into the TypeScript envelope serializes the missing slot as JSON `null`. The Apps Script implementation's `forEach` skipped that same slot entirely. This could produce different canonical bytes for malformed sparse input.
+
+Both encoders now iterate by numeric index and explicitly reject a missing own-property slot. Regression coverage was added for sparse arrays, invalid envelope headers, malformed tuples, and the distinct scalar representations `null`, empty string, and numeric zero.
+
+Status remains source-only: these new tests have been authored but not executed in Vitest or real Apps Script.

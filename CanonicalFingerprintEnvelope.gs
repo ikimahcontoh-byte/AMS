@@ -18,7 +18,11 @@ function amsEncodeCanonicalEnvelope_(input) {
   // Null-prototype map avoids inherited keys such as __proto__, constructor, and toString.
   var names = Object.create(null);
   var envelope = ['ams-fingerprint', input.domain, input.schemaVersion];
-  input.fields.forEach(function(field) {
+  for (var fieldIndex = 0; fieldIndex < input.fields.length; fieldIndex++) {
+    if (!Object.prototype.hasOwnProperty.call(input.fields, fieldIndex)) {
+      throw new TypeError('fields tidak boleh memiliki slot kosong: ' + fieldIndex);
+    }
+    var field = input.fields[fieldIndex];
     if (!Array.isArray(field) || field.length !== 2 ||
         typeof field[0] !== 'string' || field[0].length === 0) {
       throw new TypeError('setiap field wajib berupa pasangan [nama, nilai]');
@@ -37,7 +41,7 @@ function amsEncodeCanonicalEnvelope_(input) {
       throw new TypeError('nilai numerik tidak finite: ' + field[0]);
     }
     envelope.push([field[0], value]);
-  });
+  }
 
   var canonicalText = JSON.stringify(envelope);
   var digest = Utilities.computeDigest(
