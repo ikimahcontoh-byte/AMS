@@ -62,3 +62,26 @@ A safe fix needs a durable pending intent with absolute target values plus a fai
 - T7-01: code added; staging runtime execution and result review pending.
 - T3-02: flush-before-old-photo-cleanup added; staging runtime failure-path test pending.
 - T4-01: open; current source already contains the audit's basic write-order recommendation, but durable recovery from interruption remains unresolved.
+
+
+## T4-01 — Durable recovery implementation added (26 Dec 2026)
+
+Files: `Code.gs`, `Api.gs`
+
+- Before revisi/batal writes begin, the backend stores a durable intent in Script Properties, keyed by a SHA-256 digest of the transaction ID.
+- The intent contains absolute target values (including the target customer balance/status), so replay writes the same target rather than applying the balance delta again.
+- Recovery replays the payment mirror, customer balance/status, current meter status, and closed-period archive mirror, then writes the final RIWAYAT marker and flushes. The pending property is deleted only after the flush succeeds.
+- Repeating the same revision request ID or retrying the same cancellation transaction resumes the pending intent.
+- New payments, other revisions/cancellations for the same customer, customer edits/deletion, master sync, and full reset are blocked while a pending recovery exists. This prevents later operations from overtaking a partial transaction.
+- No new Google Sheets tab, columns, or billing formula was introduced.
+
+### Remaining T4-01 verification
+
+The recovery design is now implemented in code, but it is **not yet runtime-verified**. It must be fault-injected on the staging spreadsheet at multiple interruption points (after payment mirror write, after customer balance write, after meter/archive write, and after final RIWAYAT write) and replayed with the same request. Verify the customer balance changes exactly once and that the pending Script Property is cleared only after all writes/flush complete. Also test that a different payment/master edit is rejected while pending.
+
+## Latest static verification
+
+- `new Function(Code.gs)`: PASS (V8 syntax parse).
+- `new Function(Api.gs)`: PASS (V8 syntax parse).
+- GitHub Actions CI for the current branch head: queued/in progress at last check; result not yet available.
+- TypeScript/Vitest/build and live GAS runtime/fault-injection: still pending.
