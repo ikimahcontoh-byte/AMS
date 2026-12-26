@@ -3187,8 +3187,7 @@ function sinkronkanSemuaDataDariApp(payload) {
     try {
     // In replace-master, initialize the LINK FOTO header only after snapshot so rollback restores it too.
     if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
-      sheetInput.getRange(1, 11).setValue("LINK FOTO")
-        .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+      sheetInput.getRange(1, 11).setValue("LINK FOTO");
     }
     if (sheetSetting) {
       if (settings.tarifDefault) sheetSetting.getRange("B1").setValue(defaultTarif);
@@ -3239,6 +3238,18 @@ function sinkronkanSemuaDataDariApp(payload) {
       // foto mungkin masih direferensikan oleh baris parsial; pertahankan untuk investigasi.
       if(ok&&typeof hapusFotoMeterDrive_==="function")for(var ni=0;ni<newUploadedFotoRefs.length;ni++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[ni]);}catch(ignoreNewPhoto){}}
       return{success:false,status:"error",code:ok?"MASTER_REPLACEMENT_ROLLED_BACK":"MASTER_REPLACEMENT_MANUAL_REVIEW",recovery:ok?"VERIFIED_ROLLBACK":"MANUAL_REVIEW",message:ok?"Data master gagal diganti; nilai dan formula lama dipulihkan serta diverifikasi.":"Pemulihan data master tidak dapat diverifikasi. Hentikan operasi dan lakukan pemeriksaan manual.",error:String(t3Err)};
+    }
+    // Formatting header is cosmetic; apply only after data read-back succeeds.
+    if (sheetInput) {
+      try {
+        var fotoHeaderCell = sheetInput.getRange(1, 11);
+        if (String(fotoHeaderCell.getValue() || "").trim() === "LINK FOTO") {
+          fotoHeaderCell.setFontWeight("bold").setBackground("#0f172a")
+            .setFontColor("#38bdf8").setHorizontalAlignment("center");
+        }
+      } catch (headerStyleErr) {
+        console.warn("Gagal menerapkan format header LINK FOTO: " + headerStyleErr);
+      }
     }
     // Foto lama hanya di-Trash setelah read-back sukses; kegagalan cleanup tidak membatalkan data.
     if(sheetInput&&typeof hapusFotoMeterDrive_==="function"){var keep={};for(var ki=0;ki<mRows.length;ki++){var rr=String(mRows[ki][10]||"").trim();if(rr){var ii=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(rr):"";if(ii)keep[ii]=true;keep[rr]=true;}}for(var oi in existingFotoMap){if(!Object.prototype.hasOwnProperty.call(existingFotoMap,oi))continue;var orf=existingFotoMap[oi],oid=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(orf):"";if((!oid||!keep[oid])&&!keep[orf])try{hapusFotoMeterDrive_(orf);}catch(cleanErr){console.error("Cleanup foto lama tertunda: "+cleanErr);}}}
