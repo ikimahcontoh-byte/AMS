@@ -1450,9 +1450,9 @@ function selesaikanPendingTransaksiT4_(ss, intent) {
       for (var m = 1; m < inputRows.length; m++) {
         if (String(inputRows[m][0] || "").trim().toUpperCase() !== String(intent.idPelanggan || "").trim().toUpperCase()) continue;
         var recorded = inputRows[m][3] !== "" && inputRows[m][3] !== null;
-        var meterStatus = intent.operation === "REVISE_PAYMENT"
-          ? intent.meterStatusTarget
-          : (Number(intent.customerBalanceTarget) > 0 ? "BELUM LUNAS" : (recorded ? "LUNAS" : "BELUM INPUT"));
+        var meterStatus = Number(intent.customerBalanceTarget) > 0
+          ? "BELUM LUNAS"
+          : (recorded ? "LUNAS" : "BELUM INPUT");
         shInput.getRange(m + 1, 10).setValue(meterStatus);
         break;
       }
