@@ -2647,7 +2647,7 @@ function syncDatabase(payload) {
   return sinkronkanSemuaDataDariApp(payload);
 }
 
-function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap) {
+function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap, newlyUploadedPhotoRefs) {
   var meterLalu = Number(rec.meterLalu) || 0;
   var meterKiniNum = (rec.meterKini !== undefined && rec.meterKini !== "") ? Number(rec.meterKini) : meterLalu;
   var pemakaian = rec.pemakaian !== undefined ? Math.max(0, Number(rec.pemakaian) || 0) : Math.max(0, meterKiniNum - meterLalu);
@@ -2671,7 +2671,11 @@ function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStat
   var fotoUrlFinal = (existingFotoMap && existingFotoMap[recIdKey]) || "";
   if (rawFoto.indexOf("data:image/") === 0 && typeof simpanFotoMeterKeDrive === "function") {
     var uploadedUrl = simpanFotoMeterKeDrive(rec.id, rec.nama, cleanPeriode, rawFoto);
-    if (uploadedUrl) fotoUrlFinal = uploadedUrl;
+    if (uploadedUrl) {
+      fotoUrlFinal = uploadedUrl;
+      // Track only files this invocation actually created; never infer ownership from a URL.
+      if (Array.isArray(newlyUploadedPhotoRefs)) newlyUploadedPhotoRefs.push(uploadedUrl);
+    }
   } else if (/^drive:[A-Za-z0-9_-]{10,120}$/.test(rawFoto) || /^https?:\/\//i.test(rawFoto)) {
     fotoUrlFinal = rawFoto;
   }
@@ -3155,11 +3159,7 @@ function sinkronkanSemuaDataDariApp(payload) {
       var validMeters = meterRecords.filter(function(rec) { return rec && rec.id; });
       try {
         for (var mIdx = 0; mIdx < validMeters.length; mIdx++) {
-          var builtRow = buildInputMeterSyncRow_(mIdx + 2, validMeters[mIdx], defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap);
-          var builtFotoRef = String(builtRow[10] || "").trim();
-          if (builtFotoRef && !oldFotoRefSet[builtFotoRef]) {
-            newUploadedFotoRefs.push(builtFotoRef);
-          }
+          var builtRow = buildInputMeterSyncRow_(mIdx + 2, validMeters[mIdx], defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap, newUploadedFotoRefs);
           mRows.push(builtRow);
         }
       } catch (errBuildRows) {
