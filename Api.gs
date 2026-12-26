@@ -3178,6 +3178,11 @@ function sinkronkanSemuaDataDariApp(payload) {
           ensureLaporanRowCapacity_(ss, mRows.length + 1);
         }
       }
+
+      // T3-02: pastikan penulisan master baru benar-benar tersimpan sebelum foto lama di-Trash.
+      // Jika setValues/flush gagal, cleanup foto lama tidak akan dijalankan.
+      SpreadsheetApp.flush();
+
       if (typeof hapusFotoMeterDrive_ === "function") {
         var keptFotoIds = {};
         for (var kf = 0; kf < mRows.length; kf++) {
