@@ -3232,7 +3232,9 @@ function sinkronkanSemuaDataDariApp(payload) {
     } catch(t3Err) {
       var ok=false;
       try{t3Restore(oldC,Math.max(lastCustomerRow,cRows.length+1));t3Restore(oldM,Math.max(lastInputRow,mRows.length+1));if(oldS){var sr=oldS.sh.getRange("B1:B7");sr.setValues(oldS.v);sr.setNumberFormats(oldS.nf);sr.setFormulas(oldS.f);}SpreadsheetApp.flush();ok=t3VerifySnap(oldC)&&t3VerifySnap(oldM);if(oldS){var sv=oldS.sh.getRange("B1:B7").getValues(),sf=oldS.sh.getRange("B1:B7").getFormulas();for(var si2=0;si2<7;si2++)if(!t3Eq(sv[si2][0],oldS.v[si2][0])||sf[si2][0]!==oldS.f[si2][0])ok=false;}}catch(rbErr){ok=false;}
-      if(typeof hapusFotoMeterDrive_==="function")for(var ni=0;ni<newUploadedFotoRefs.length;ni++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[ni]);}catch(ignoreNewPhoto){}}
+      // Hapus foto baru hanya jika rollback data terbukti berhasil. Jika MANUAL_REVIEW,
+      // foto mungkin masih direferensikan oleh baris parsial; pertahankan untuk investigasi.
+      if(ok&&typeof hapusFotoMeterDrive_==="function")for(var ni=0;ni<newUploadedFotoRefs.length;ni++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[ni]);}catch(ignoreNewPhoto){}}
       return{success:false,status:"error",code:ok?"MASTER_REPLACEMENT_ROLLED_BACK":"MASTER_REPLACEMENT_MANUAL_REVIEW",recovery:ok?"VERIFIED_ROLLBACK":"MANUAL_REVIEW",message:ok?"Data master gagal diganti; nilai dan formula lama dipulihkan serta diverifikasi.":"Pemulihan data master tidak dapat diverifikasi. Hentikan operasi dan lakukan pemeriksaan manual.",error:String(t3Err)};
     }
     // Foto lama hanya di-Trash setelah read-back sukses; kegagalan cleanup tidak membatalkan data.
