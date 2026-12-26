@@ -2882,7 +2882,7 @@ function sinkronkanSemuaDataDariApp(payload) {
 
   var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
   var sheetInput = ss.getSheetByName("INPUT METER");
-  if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+  if (mode === "append-missing" && sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
     sheetInput.getRange(1, 11).setValue("LINK FOTO")
       .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
   }
@@ -3185,6 +3185,11 @@ function sinkronkanSemuaDataDariApp(payload) {
     var oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow),5),oldM=t3Snap(sheetInput,Math.max(1,lastInputRow),11);
     var oldS=sheetSetting?{sh:sheetSetting,v:sheetSetting.getRange("B1:B7").getValues(),f:sheetSetting.getRange("B1:B7").getFormulas(),nf:sheetSetting.getRange("B1:B7").getNumberFormats()}:null;
     try {
+    // In replace-master, initialize the LINK FOTO header only after snapshot so rollback restores it too.
+    if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+      sheetInput.getRange(1, 11).setValue("LINK FOTO")
+        .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+    }
     if (sheetSetting) {
       if (settings.tarifDefault) sheetSetting.getRange("B1").setValue(defaultTarif);
       if (settings.namaUsaha) sheetSetting.getRange("B2").setValue(safeCell_(settings.namaUsaha));
