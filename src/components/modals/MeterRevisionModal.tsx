@@ -9,8 +9,7 @@ import {
   ShieldAlert,
   Edit3,
   Loader2,
-  Image as ImageIcon,
-  ExternalLink
+  Image as ImageIcon
 } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings, UserRole } from '../../types';
 import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
@@ -574,17 +573,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                         Ganti dengan foto baru
                       </label>
                     )}
-                    {thumbPhoto.driveViewUrl && (
-                      <a
-                        href={thumbPhoto.driveViewUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 underline"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>Buka di Google Drive</span>
-                      </a>
-                    )}
+
                   </div>
                 </div>
               </div>

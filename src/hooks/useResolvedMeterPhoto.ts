@@ -1,31 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  getDriveLh3Url,
-  getDriveThumbnailUrl,
-  getDriveViewUrl,
-  isDrivePhotoRef,
-  isLegacyDrivePhotoRef,
-  isSafeImageSrc
-} from '../utils/formatters';
+import { isDrivePhotoRef, isSafeImageSrc } from '../utils/formatters';
 import { fetchPrivateMeterPhoto } from '../utils/photoLoader';
 import { getOfflineMeterPhoto, isOfflinePhotoRef } from '../utils/offlinePhotoStore';
 
-type ResolvePhase = 'idle' | 'direct0' | 'direct1' | 'private' | 'done' | 'failed';
+type ResolvePhase = 'idle' | 'private' | 'done' | 'failed';
 
 export interface ResolvedMeterPhoto {
   src?: string;
   isLoading: boolean;
   error: string;
-  driveViewUrl?: string;
   handleImageError: () => void;
 }
 
 /**
  * Resolves a meter photo reference into a displayable <img> src.
- * Supports:
- * - data:image/... and non-Drive HTTP(S) URLs
- * - Full Google Drive URLs (prefers thumbnail -> lh3 -> authenticated GAS getPhoto fallback)
- * - Legacy `drive:<fileId>` refs (prefers authenticated GAS getPhoto -> thumbnail -> lh3 fallback)
+ *
+ * Drive references (full URLs and legacy drive:<fileId>) MUST be fetched
+ * through the authenticated GAS endpoint so the server can validate the
+ * current Drive parent path before returning image bytes.
+ *
+ * Offline IndexedDB references remain local-only. Data URLs and non-Drive
+ * HTTPS image references retain their existing behavior.
  */
 export function useResolvedMeterPhoto(
   ref: string | null | undefined,
@@ -35,20 +30,13 @@ export function useResolvedMeterPhoto(
 ): ResolvedMeterPhoto {
   const cleanRef = enabled && ref ? ref.trim() : '';
   const isDrive = Boolean(cleanRef && isDrivePhotoRef(cleanRef));
-  const isLegacy = Boolean(cleanRef && isLegacyDrivePhotoRef(cleanRef));
   const isOfflineIdb = Boolean(cleanRef && isOfflinePhotoRef(cleanRef));
-  const driveViewUrl = isDrive ? getDriveViewUrl(cleanRef) : undefined;
-  const directCandidates = isDrive
-    ? ([getDriveThumbnailUrl(cleanRef, 1000), getDriveLh3Url(cleanRef)].filter(Boolean) as string[])
-    : [];
 
   const [src, setSrc] = useState<string | undefined>(() => {
-    if (!cleanRef || isOfflineIdb) return undefined;
-    if (!isDrive) return isSafeImageSrc(cleanRef);
-    if (!isLegacy) return directCandidates[0];
-    return undefined;
+    if (!cleanRef || isDrive || isOfflineIdb) return undefined;
+    return isSafeImageSrc(cleanRef);
   });
-  const [isLoading, setIsLoading] = useState<boolean>(Boolean(cleanRef && ((isDrive && isLegacy) || isOfflineIdb)));
+  const [isLoading, setIsLoading] = useState<boolean>(Boolean(cleanRef && (isDrive || isOfflineIdb)));
   const [error, setError] = useState<string>('');
   const [retryToken, setRetryToken] = useState<number>(0);
   const phaseRef = useRef<ResolvePhase>('idle');
@@ -56,10 +44,8 @@ export function useResolvedMeterPhoto(
   const abortRef = useRef<AbortController | null>(null);
 
   const fetchViaServer = useCallback(
-    (targetRef: string, fallbackToDirect: boolean) => {
-      if (abortRef.current) {
-        abortRef.current.abort();
-      }
+    (targetRef: string) => {
+      if (abortRef.current) abortRef.current.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       phaseRef.current = 'private';
@@ -77,16 +63,9 @@ export function useResolvedMeterPhoto(
         })
         .catch((err: any) => {
           if (err?.name === 'AbortError' || controller.signal.aborted) return;
-          const fallbackThumb = getDriveThumbnailUrl(targetRef, 1000);
-          if (fallbackToDirect && fallbackThumb) {
-            phaseRef.current = 'direct0';
-            setSrc(fallbackThumb);
-            setIsLoading(false);
-            return;
-          }
           phaseRef.current = 'failed';
           setSrc(undefined);
-          setError(err?.message || 'Gagal memuat foto meter.');
+          setError(err?.message || 'Gagal memuat foto meter melalui server.');
           setIsLoading(false);
         });
     },
@@ -149,19 +128,9 @@ export function useResolvedMeterPhoto(
       return;
     }
 
-    if (isLegacy) {
-      fetchViaServer(cleanRef, true);
-    } else {
-      const thumb = getDriveThumbnailUrl(cleanRef, 1000);
-      if (thumb) {
-        phaseRef.current = 'direct0';
-        setSrc(thumb);
-        setIsLoading(false);
-        setError('');
-      } else {
-        fetchViaServer(cleanRef, false);
-      }
-    }
+    // No direct Drive thumbnail/lh3 fallback: the server must validate
+    // that this file is still inside the configured staging photo tree.
+    fetchViaServer(cleanRef);
 
     return () => {
       if (abortRef.current) {
@@ -169,7 +138,7 @@ export function useResolvedMeterPhoto(
         abortRef.current = null;
       }
     };
-  }, [cleanRef, isDrive, isLegacy, isOfflineIdb, fetchViaServer, retryToken]);
+  }, [cleanRef, isDrive, isOfflineIdb, fetchViaServer, retryToken]);
 
   useEffect(() => {
     if (!cleanRef || !isDrive) return;
@@ -181,33 +150,22 @@ export function useResolvedMeterPhoto(
     };
 
     window.addEventListener('online', handleOnline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-    };
+    return () => window.removeEventListener('online', handleOnline);
   }, [cleanRef, isDrive]);
 
   const handleImageError = useCallback(() => {
     if (!cleanRef || !isDrive) return;
 
-    if (phaseRef.current === 'direct0') {
-      const lh3 = getDriveLh3Url(cleanRef);
-      if (lh3) {
-        phaseRef.current = 'direct1';
-        setSrc(lh3);
-        return;
-      }
-    }
-
     if (!triedPrivateRef.current) {
-      fetchViaServer(cleanRef, false);
+      fetchViaServer(cleanRef);
       return;
     }
 
     phaseRef.current = 'failed';
     setSrc(undefined);
     setIsLoading(false);
-    setError('Gagal memuat pratinjau foto. Gunakan tombol Buka di Google Drive.');
+    setError('Foto gagal ditampilkan dari server. Periksa koneksi atau muat ulang tampilan.');
   }, [cleanRef, isDrive, fetchViaServer]);
 
-  return { src, isLoading, error, driveViewUrl, handleImageError };
+  return { src, isLoading, error, handleImageError };
 }
