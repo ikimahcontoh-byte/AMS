@@ -145,3 +145,37 @@ function isFileWithinStagingPhotoTree_(file) {
 function getStagingIdentityForPing_() {
   return assertStagingEnvironment_();
 }
+
+/**
+ * Guard for spreadsheet menu handlers. Shows a concise message and returns
+ * false instead of allowing a menu action to continue on an unverified file.
+ */
+function requireStagingMenuAction_() {
+  try {
+    assertStagingEnvironment_();
+    return true;
+  } catch (err) {
+    try {
+      SpreadsheetApp.getUi().alert(
+        "Operasi staging diblokir",
+        String(err && err.message ? err.message : err),
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+    } catch (uiErr) {}
+    return false;
+  }
+}
+
+function showStagingConfigStatus_() {
+  var ui = SpreadsheetApp.getUi();
+  try {
+    var identity = assertStagingEnvironment_();
+    ui.alert("AMS STAGING", "Lingkungan valid: " + identity.environmentId, ui.ButtonSet.OK);
+  } catch (err) {
+    ui.alert(
+      "AMS STAGING — AKSES DIBLOKIR",
+      String(err && err.message ? err.message : err),
+      ui.ButtonSet.OK
+    );
+  }
+}
