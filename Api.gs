@@ -3139,7 +3139,6 @@ function sinkronkanSemuaDataDariApp(payload) {
     }
 
     var existingFotoMap = {};
-    var oldFotoRefSet = {};
     var lastInputRow = sheetInput ? sheetInput.getLastRow() : 0;
     var mRows = [];
     var newUploadedFotoRefs = [];
@@ -3152,7 +3151,6 @@ function sinkronkanSemuaDataDariApp(payload) {
           var oldFoto = String(oldInputVals[oldIdx][10] || "").trim();
           if (oldId && oldFoto) {
             existingFotoMap[oldId] = oldFoto;
-            oldFotoRefSet[oldFoto] = true;
           }
         }
       }
