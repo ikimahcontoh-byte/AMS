@@ -1318,6 +1318,153 @@ function sinkronkanBarisArsipTransaksi_(ss, txMonthKey, noTransaksi, updates) {
   return updated;
 }
 
+/**
+ * T4-01 durable recovery intent.
+ * Intent disimpan sebelum mutasi sheet; semua target ditulis secara absolut saat replay.
+ * Operasi pembayaran lain untuk pelanggan yang sama ditolak sampai intent selesai.
+ */
+function kunciPendingTransaksiT4_(noTransaksi) {
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(noTransaksi || "").trim(),
+    Utilities.Charset.UTF_8
+  );
+  return "AIR_T4_PENDING_" + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
+function ambilPendingTransaksiT4_(noTransaksi) {
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty(kunciPendingTransaksiT4_(noTransaksi));
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    return parsed && parsed.noTransaksi ? parsed : null;
+  } catch (e) {
+    throw new Error("Intent pemulihan transaksi rusak untuk " + String(noTransaksi) + ". Perlu pemeriksaan Admin; transaksi terkait dikunci.");
+  }
+}
+
+function cariPendingPelangganT4_(idPelanggan) {
+  var target = String(idPelanggan || "").trim().toUpperCase();
+  if (!target) return null;
+  var all = PropertiesService.getScriptProperties().getProperties();
+  var prefix = "AIR_T4_PENDING_";
+  var keys = Object.keys(all);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(prefix) !== 0) continue;
+    try {
+      var intent = JSON.parse(all[keys[i]]);
+      if (intent && String(intent.idPelanggan || "").trim().toUpperCase() === target) return intent;
+    } catch (e) {
+      return { operation: "UNKNOWN", idPelanggan: target, noTransaksi: "intent-rusak" };
+    }
+  }
+  return null;
+}
+
+function simpanPendingTransaksiT4_(intent) {
+  if (!intent || !intent.noTransaksi || !intent.operation) throw new Error("Intent pemulihan transaksi tidak lengkap.");
+  PropertiesService.getScriptProperties().setProperty(
+    kunciPendingTransaksiT4_(intent.noTransaksi),
+    JSON.stringify(intent)
+  );
+}
+
+function selesaikanPendingTransaksiT4_(ss, intent) {
+  if (!ss || !intent) throw new Error("Konteks pemulihan transaksi tidak lengkap.");
+  var shRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  if (!shRiwayat) throw new Error("Sheet RIWAYAT PEMBAYARAN tidak ditemukan saat pemulihan.");
+  var history = shRiwayat.getDataRange().getValues();
+  var historyRow = -1;
+  for (var i = 1; i < history.length; i++) {
+    if (String(history[i][0] || "").trim() === String(intent.noTransaksi).trim()) {
+      historyRow = i + 1;
+      break;
+    }
+  }
+  if (historyRow < 2) throw new Error("Transaksi sumber tidak ditemukan saat pemulihan: " + intent.noTransaksi);
+
+  var shPembayaran = ss.getSheetByName("PEMBAYARAN");
+  if (shPembayaran && shPembayaran.getLastRow() >= 2) {
+    var payments = shPembayaran.getDataRange().getValues();
+    for (var p = 1; p < payments.length; p++) {
+      if (String(payments[p][0] || "").trim() !== String(intent.noTransaksi).trim()) continue;
+      if (intent.operation === "REVISE_PAYMENT") {
+        shPembayaran.getRange(p + 1, 6, 1, 4).setValues([[
+          intent.jumlahBaru,
+          intent.newRemaining,
+          intent.newPaymentStatus,
+          amanSel_(intent.paymentNote || "")
+        ]]);
+      } else if (intent.operation === "CANCEL_PAYMENT") {
+        shPembayaran.getRange(p + 1, 8, 1, 2).setValues([["DIBATALKAN", amanSel_(intent.cancelNote || "")]]);
+      }
+      break;
+    }
+  }
+
+  if (intent.customerFound) {
+    var shPelanggan = ss.getSheetByName("DATA PELANGGAN");
+    if (!shPelanggan) throw new Error("Sheet DATA PELANGGAN tidak ditemukan saat pemulihan.");
+    var customers = shPelanggan.getDataRange().getValues();
+    var customerRow = -1;
+    for (var c = 1; c < customers.length; c++) {
+      if (String(customers[c][0] || "").trim().toUpperCase() === String(intent.idPelanggan || "").trim().toUpperCase()) {
+        customerRow = c + 1;
+        break;
+      }
+    }
+    if (customerRow < 2) throw new Error("Pelanggan " + intent.idPelanggan + " tidak ditemukan; intent tetap disimpan agar tidak terjadi refund/potongan ganda.");
+    shPelanggan.getRange(customerRow, 4, 1, 2).setValues([[intent.customerBalanceTarget, intent.customerStatusTarget]]);
+
+    var shInput = ss.getSheetByName("INPUT METER");
+    if (shInput && shInput.getLastRow() >= 2) {
+      var inputRows = shInput.getDataRange().getValues();
+      for (var m = 1; m < inputRows.length; m++) {
+        if (String(inputRows[m][0] || "").trim().toUpperCase() !== String(intent.idPelanggan || "").trim().toUpperCase()) continue;
+        var recorded = inputRows[m][3] !== "" && inputRows[m][3] !== null;
+        var meterStatus = intent.operation === "REVISE_PAYMENT"
+          ? intent.meterStatusTarget
+          : (Number(intent.customerBalanceTarget) > 0 ? "BELUM LUNAS" : (recorded ? "LUNAS" : "BELUM INPUT"));
+        shInput.getRange(m + 1, 10).setValue(meterStatus);
+        break;
+      }
+    }
+  }
+
+  if (intent.isClosedPeriod && intent.txMonthKey) {
+    var archiveUpdates = intent.operation === "REVISE_PAYMENT"
+      ? {
+          jumlahBayar: intent.jumlahBaru,
+          sisaTunggakan: intent.newRemaining,
+          metode: intent.newMethod,
+          catatan: intent.nextCatatan
+        }
+      : { metode: "DIBATALKAN", catatan: intent.nextCatatan };
+    sinkronkanBarisArsipTransaksi_(ss, intent.txMonthKey, intent.noTransaksi, archiveUpdates);
+  }
+
+  if (intent.operation === "REVISE_PAYMENT") {
+    shRiwayat.getRange(historyRow, 5, 1, 3).setValues([[
+      intent.jumlahBaru, intent.newRemaining, intent.newMethod
+    ]]);
+  } else if (intent.operation === "CANCEL_PAYMENT") {
+    shRiwayat.getRange(historyRow, 7).setValue("DIBATALKAN");
+  } else {
+    throw new Error("Jenis intent pemulihan tidak dikenal: " + intent.operation);
+  }
+  shRiwayat.getRange(historyRow, 11).setValue(amanSel_(intent.nextCatatan || ""));
+  SpreadsheetApp.flush();
+
+  if (intent.operation === "REVISE_PAYMENT" && intent.requestKey) {
+    try {
+      CacheService.getScriptCache().put("AIR_REVPAY_" + intent.requestKey, "1", 21600);
+    } catch (eCache) {}
+  }
+  PropertiesService.getScriptProperties().deleteProperty(kunciPendingTransaksiT4_(intent.noTransaksi));
+  return true;
+}
+
 function revisiPembayaranApi(data, session) {
   var alasanCheck = validasiAlasanMin_(data && (data.alasan || data.reason), 5, "Alasan revisi pembayaran");
   if (!alasanCheck.ok) {
