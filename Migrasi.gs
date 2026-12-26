@@ -25,6 +25,7 @@ function migrasiV2DryRun() {
 }
 
 function migrasiV2(dryRun) {
+  assertStagingEnvironment_();
   var isDryRun = dryRun === true;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var steps = [];
