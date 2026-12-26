@@ -173,7 +173,7 @@ Menu Google Sheets perlu berperilaku fail-closed sebelum membuat identitas baru.
 
 Untuk cancel/revise/meter, gunakan target object/cycle key untuk mencari operasi aktif, bukan hanya nilai payload. Pending pada target memblokir aksi bertentangan walaupun nominal/alasan/meter berbeda. Semua pemeriksaan bergantung-state dan penulisan `PREPARED` dilakukan di bawah lock sesuai kontrak lifecycle.
 
-Kebijakan lookup yang tepat untuk dua pembayaran identik yang sengaja dibuat berurutan adalah keputusan pemilik. Rekomendasi default: pending intent identik menahan operasi baru sampai status lama terminal; setelah terminal, operator secara eksplisit memilih “pembayaran baru”.
+Sesuai keputusan D-07 di #24, pembayaran identik yang sah hanya boleh dibuat sebagai operasi baru setelah status terminal operasi sebelumnya dipastikan dan operator secara eksplisit memulai intent pembayaran baru dengan `operationId` baru. Kesamaan customer, nominal, periode, atau fingerprint bukan dasar untuk menganggap intent itu duplikat secara permanen. Jika operasi sebelumnya masih pending atau statusnya belum dapat dipastikan, jangan membuat operasi baru; lanjutkan pemeriksaan status/recovery operasi existing.
 
 ### 6.2 Resolver pembayaran API online
 
