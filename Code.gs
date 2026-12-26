@@ -1373,6 +1373,22 @@ function cariPendingPelangganT4_(idPelanggan) {
   return null;
 }
 
+function cariPendingTransaksiT4ApaPun_() {
+  var all = PropertiesService.getScriptProperties().getProperties();
+  var prefix = "AIR_T4_PENDING_";
+  var keys = Object.keys(all);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(prefix) !== 0) continue;
+    try {
+      var intent = JSON.parse(all[keys[i]]);
+      if (intent && intent.noTransaksi) return intent;
+    } catch (e) {
+      return { operation: "UNKNOWN", noTransaksi: "intent-rusak" };
+    }
+  }
+  return null;
+}
+
 function simpanPendingTransaksiT4_(intent) {
   if (!intent || !intent.noTransaksi || !intent.operation) throw new Error("Intent pemulihan transaksi tidak lengkap.");
   PropertiesService.getScriptProperties().setProperty(
