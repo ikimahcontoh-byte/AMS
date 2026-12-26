@@ -1075,6 +1075,17 @@ function prosesPembayaran(idPelanggan, jumlahBayar, metode, kasir, keterangan, r
     throw new Error("Sheet DATA PELANGGAN atau RIWAYAT PEMBAYARAN belum dibuat! Jalankan Setup.gs terlebih dahulu.");
   }
 
+  var pendingCustomerPayment = cariPendingPelangganT4_(idPelanggan);
+  if (pendingCustomerPayment) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "PAYMENT_RECOVERY_PENDING",
+      message: "Pembayaran pelanggan ditahan karena transaksi " + pendingCustomerPayment.noTransaksi + " masih menunggu pemulihan. Ulangi revisi/pembatalan yang tertunda terlebih dahulu."
+    };
+  }
+
   var requestedId = String(requestedNoTransaksi || "").trim();
   if (requestedId && !/^TRX-[A-Za-z0-9-]{6,80}$/.test(requestedId)) {
     return { success: false, status: "error", message: "ID transaksi tidak valid." };
