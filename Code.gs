@@ -17,6 +17,14 @@
 
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
+  try {
+    assertStagingEnvironment_();
+  } catch (stagingErr) {
+    ui.createMenu("⚠️ AMS STAGING")
+      .addItem("Konfigurasi belum valid — lihat detail", "showStagingConfigStatus_")
+      .addToUi();
+    return;
+  }
   ui.createMenu("💧 AIR System")
     .addItem("📊 Form Catat Meter Air", "dialogInputMeter")
     .addItem("✏️ Revisi Catatan Meter Pelanggan", "dialogRevisiMeter")
@@ -271,6 +279,7 @@ function tulisAudit_(entry) {
 }
 
 function bukaAtauSetupSheetUsers() {
+  if (!requireStagingMenuAction_()) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetUsers = ss.getSheetByName("USERS");
   if (!sheetUsers) {
@@ -1880,6 +1889,7 @@ function ensureReconciliationPaymentRow(ss, noTransaksi, tanggal, jumlah, ketera
 }
 
 function konfirmasiTutupPeriode() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var res = ui.alert(
     "⚠️ PERINGATAN TUTUP PERIODE BULANAN",
@@ -2147,11 +2157,13 @@ function majukanSatuBulanCode(periodeText) {
 }
 
 function sinkronkanSemuaData() {
+  if (!requireStagingMenuAction_()) return;
   SpreadsheetApp.flush();
   SpreadsheetApp.getUi().alert("✅ Data telah berhasil disinkronkan!");
 }
 
 function dialogInputMeter() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resId = ui.prompt("📟 Input Meter Air", "Masukkan ID Pelanggan (contoh: A001):", ui.ButtonSet.OK_CANCEL);
   if (resId.getSelectedButton() !== ui.Button.OK) return;
@@ -2205,6 +2217,7 @@ function dialogInputMeter() {
 }
 
 function dialogRevisiMeter() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resId = ui.prompt("✏️ Revisi Catatan Meter", "Masukkan ID Pelanggan yang ingin direvisi (contoh: A001):", ui.ButtonSet.OK_CANCEL);
   if (resId.getSelectedButton() !== ui.Button.OK) return;
@@ -2260,6 +2273,7 @@ function dialogRevisiMeter() {
 }
 
 function dialogBatalCatatMeter() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resId = ui.prompt("↩️ Batalkan Catatan Meter", "Masukkan ID Pelanggan yang catatannya ingin dibatalkan:", ui.ButtonSet.OK_CANCEL);
   if (resId.getSelectedButton() !== ui.Button.OK) return;
@@ -2306,6 +2320,7 @@ function dialogBatalCatatMeter() {
 }
 
 function dialogPembayaran() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resId = ui.prompt("💳 Pembayaran Kas Air", "Masukkan ID Pelanggan (contoh: A001):", ui.ButtonSet.OK_CANCEL);
   if (resId.getSelectedButton() !== ui.Button.OK) return;
@@ -2354,6 +2369,7 @@ function dialogPembayaran() {
 }
 
 function dialogRevisiPembayaran() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resTx = ui.prompt("📝 Batalkan Transaksi Pembayaran", "Masukkan No Transaksi yang akan dibatalkan (contoh: TRX-20260101-000001):", ui.ButtonSet.OK_CANCEL);
   if (resTx.getSelectedButton() !== ui.Button.OK) return;
@@ -2400,6 +2416,7 @@ function dialogRevisiPembayaran() {
 }
 
 function dialogRekonsiliasiKas() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var resKas = ui.prompt("⚖️ Rekonsiliasi Kas Aktual", "Masukkan total uang tunai fisik yang ada di kasir (contoh: 1754000):", ui.ButtonSet.OK_CANCEL);
   if (resKas.getSelectedButton() !== ui.Button.OK) return;
@@ -2739,6 +2756,7 @@ function bersihkanFotoArsipLama_(retentionMonths) {
 }
 
 function dialogBersihkanFotoArsipLama() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var confirm = ui.alert(
     "🧹 Bersihkan Foto Arsip (>12 Bulan)",
