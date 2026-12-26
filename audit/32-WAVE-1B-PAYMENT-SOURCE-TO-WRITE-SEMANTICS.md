@@ -18,7 +18,7 @@ This review advances document #31 from caller topology into the actual source-to
 - Cash reconciliation's adjustment amount depends on the ledger total at execution, not just the requested physical cash target.
 - Approval request ID, transaction number, queue item ID, actionId, and a future operationId are different identities and must not be conflated.
 
-These are blockers for known-answer fingerprint fixtures and for safely authorizing replay.
+These are blockers for known-answer fingerprint fixtures and for safely authorizing replay. The duplicate payment path's pre-fingerprint customer-balance write is an additional HIGH-risk behavior to address as part of the shared idempotency guard, without broadening or changing billing calculations.
 
 ## 2. Authoritative source locations
 
@@ -57,7 +57,7 @@ Web App `processPayment` forwards:
 
 Browser `PembayaranView` creates `noTransaksi` locally and creates a `PaymentTransaction`. It computes `diterapkan = min(numBayar, sisaBelumDibayar)`; `jumlahBayar` sent by `App.tsx` is that applied amount. The view can retain `uangDiterima` when the entered amount exceeds the applied amount, but `executeProcessPayment` does not send `uangDiterima` to GAS. This is a source-proven browser/server semantic difference, not a proposed change.
 
-The queue's `stamp()` adds `periode` from offline context and `clientTs` from the current ISO timestamp when absent. A queue replay sends the same payload with `offlineQueued: true`; the initial online send sets `offlineQueued: false`.
+The queue's `stamp()` adds `periode` from offline context and `clientTs` from the current ISO timestamp when absent; the stamped payload is then used for either the initial request or queued item. A queue replay sends the same payload with `offlineQueued: true`; the initial online send sets `offlineQueued: false`. GAS `tanggalDariKlien()` uses server time for online requests. For offline replay only, it accepts the client timestamp if it is not more than five minutes in the future and is within `MAX_OFFLINE_BACKDATE_DAYS`; accepted timestamps are formatted in Asia/Jakarta. The offline payment route also compares the source month (explicit period or inferred from client timestamp/transaction ID) with active SETTING period and rejects a mismatch.
 
 Spreadsheet menu `dialogPembayaran` calls `prosesPembayaran` directly with an empty requested transaction number. GAS generates `noTransaksi` only inside the business function. The menu path therefore has no caller-stable transaction ID or operation ID before the first write.
 
@@ -82,7 +82,7 @@ GAS:
 | `DATA PELANGGAN` | D:E | remaining balance and customer billing status |
 | `INPUT METER` (matching row, if found) | J | derived meter payment status based on whether meter is recorded and remaining balance |
 
-The payment function appends history first, then payment mirror, then customer and meter status, then flushes. It does not currently persist a durable pending intent for new-payment creation and does not read back every target.
+The payment function appends history first, then payment mirror, then customer and meter status, then flushes. It does not currently persist a durable pending intent for new-payment creation and does not read back every target. Additionally, when a requested transaction ID already exists in history, the duplicate branch does not compare the incoming payload; it may update DATA PELANGGAN D:E when the current balance equals the existing remaining-plus-applied amount, then returns `alreadyProcessed`. Thus the duplicate path itself can perform a write before proving that the retry represents the same intent.
 
 ### 3.4 Fingerprint boundary candidates — not frozen
 
