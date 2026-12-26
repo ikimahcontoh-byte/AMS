@@ -149,7 +149,8 @@ Semua aturan pada tabel adalah rancangan. Kolom current source pada §3 tetap de
 | Entry point | Pencipta & penyimpanan ID | Business key & fingerprint | Retry, klik ulang, pending/conflict/terminal | Hubungan journal |
 |---|---|---|---|---|
 | **Replace-master** | UI membentuk identity sekali untuk intent replace; simpan di draft durable bersama payload. Jika menu/klien tidak bisa persist, backend harus membuat hanya setelah lookup pending dan menulis PREPARED verified sebelum apply. | Scope workbook + kind replace; `operationFingerprint` mengikat seluruh settings/customers/meters yang diterapkan (bukan gabungan pelanggan-nominal). | Retry memakai ID dan `operationFingerprint` yang sama. Klik ulang pending → status/recovery; payload berbeda untuk ID sama → conflict. Pending replace mengunci replace lain pada scope workbook. COMMITTED tidak diulang; RECOVERED/MANUAL_REVIEW tidak auto-retry. | Jurnal menyimpan snapshot/refs, target sheets SETTING/DATA PELANGGAN/INPUT METER, before/after dan verify. Backup yang sudah ada bukan journal atau commit. |
-| **Pembayaran API** | Pada intent baru yang eksplisit, client membuat `operationId` dan memesan `noTransaksi` satu kali sebelum optimistik update/enqueue. Hitung `intentFingerprint` dari field intent tanpa `noTransaksi`, lalu `operationFingerprint` setelah nomor tersedia; simpan keduanya dan versinya secara durable dalam payload queue. | Definisi dan field kedua fingerprint sama dengan §5.1. Business key pembayaran adalah `noTransaksi`; scope pelanggan/periode menjadi constraint konflik, bukan pengganti identity. | Retry memakai `operationId`, `noTransaksi`, kedua fingerprint/versi, dan payload yang sama. Klik ulang saat pending harus mengambil operasi aktif, bukan membuat identitas baru. ID sama dengan `operationFingerprint` sama → status existing; ID sama dengan `operationFingerprint` berbeda → conflict. Terminal hanya mengembalikan hasil tersimpan. | Journal mengatur RIWAYAT, PEMBAYARAN mirror, saldo pelanggan, status meter, progress dan recovery. |
+| **Pembayaran API online** | Client menormalisasi intent dan menghitung `intentFingerprint`/versi terlebih dahulu. Server resolver/begin-intent di bawah `ScriptLock` mencari pending sebelum membuat `operationId` atau `noTransaksi`. Hanya intent baru eksplisit yang membentuk keduanya sekali dan menyiapkan operasi. | Definisi dan field kedua fingerprint sama dengan §5.1. Business key pembayaran adalah `noTransaksi`; scope pelanggan/periode menjadi constraint konflik, bukan pengganti identity. | Retry resolver yang responsnya hilang setelah `PREPARED` harus menemukan operasi existing. Pending cocok tidak membuat ID/nomor baru; payload berbeda untuk ID sama menghasilkan conflict. | Journal mengatur RIWAYAT, PEMBAYARAN mirror, saldo pelanggan, status meter, progress dan recovery. |
+| **Pembayaran API replay offline** | Client boleh membentuk identitas lokal hanya saat benar-benar offline. Sebelum enqueue, simpan `operationId`, `noTransaksi`, kedua fingerprint/versi, dan payload bisnis asli yang telah dibekukan secara durable dan konsisten. | Gunakan definisi dan pasangan fingerprint/versi asal yang sama dengan §5.1; queue `item.id` tetap identitas antrean lokal. | Replay mengikuti resolver di §6.3. Tidak mengganti/merge `operationId` queue secara diam-diam; pending-match dengan ID berbeda menahan queue dan tidak menjalankan mutasi. | Menggunakan journal dan lifecycle yang sama dengan API online; tidak ada jalur apply terpisah. |
 | **Pembayaran menu Sheets** | Ikuti urutan wajib §6.1: validasi/normalisasi intent dan hitung `intentFingerprint`; cari pending di bawah lock sebelum membuat `operationId` atau `noTransaksi`. Hanya jika tidak ada kandidat dan operator eksplisit memulai intent baru, buat ID dan pesan nomor sekali, hitung `operationFingerprint`, lalu simpan keduanya beserta versinya di `PREPARED` yang di-read-back. | Gunakan definisi dan field kedua fingerprint yang sama dengan §5.1. Pending lookup membandingkan intent penuh (customer canonical, jumlah diterima, metode, periode/tanggal bisnis, keterangan), bukan customer+nominal saja; `noTransaksi` hanya ada di `operationFingerprint`. | Tepat satu pending match → jangan buat ID/nomor baru, kembalikan referensi untuk status/recovery. Lebih dari satu kandidat atau data tak tepercaya → `MANUAL_REVIEW`, tanpa pilihan otomatis. Setelah operasi terminal, pembayaran baru identik hanya setelah operator eksplisit memulai intent baru dengan ID baru. | Sama dengan pembayaran API; kedua entrypoint harus memanggil handler journal bersama. |
 | **Revisi pembayaran** | Client membuat identity sekali per revisi intent dan menyimpannya dalam durable draft/queue. `actionId` hanya dapat diteruskan sebagai alias setelah kontrak disetujui. | Business key target `noTransaksi`; satu revisi aktif per transaksi. `operationFingerprint` termasuk nilai/metode/alasan/target revision dan versinya. | Retry/klik ulang saat pending → status/recovery untuk ID dan `operationFingerprint` lama. Revisi baru hanya setelah revisi lama terminal dan operator memulai perubahan baru. Payload berbeda untuk ID sama conflict. Terminal tidak mengulang delta saldo. | Snapshot nilai sebelum/sesudah untuk RIWAYAT, PEMBAYARAN, pelanggan, meter, arsip; progress dan read-back. |
 | **Pembatalan pembayaran** | Client/menu memperoleh operation ID sebelum write; jangan menganggap noTransaksi cukup. Satu cancel/refund successful maksimum per noTransaksi. | Business key unik refund: target `noTransaksi` dengan constraint “maksimum satu pembatalan berhasil”. `operationFingerprint` termasuk alasan/izin periode dan versinya. | Pending cancel memblokir cancel baru dan semua jalur menu/API mengarah status/recovery. Klik ulang setelah COMMITTED mengembalikan hasil existing, bukan menambah saldo. Cancel ulang dengan alasan berbeda tidak membuat refund kedua; payload berbeda untuk operationId sama conflict. | Simpan saldo target absolut (bukan instruksi `saldo + jumlah`) dan perubahan status/mirror/arsip untuk recovery idempoten. |
@@ -173,6 +174,33 @@ Menu Google Sheets perlu berperilaku fail-closed sebelum membuat identitas baru.
 Untuk cancel/revise/meter, gunakan target object/cycle key untuk mencari operasi aktif, bukan hanya nilai payload. Pending pada target memblokir aksi bertentangan walaupun nominal/alasan/meter berbeda. Semua pemeriksaan bergantung-state dan penulisan `PREPARED` dilakukan di bawah lock sesuai kontrak lifecycle.
 
 Kebijakan lookup yang tepat untuk dua pembayaran identik yang sengaja dibuat berurutan adalah keputusan pemilik. Rekomendasi default: pending intent identik menahan operasi baru sampai status lama terminal; setelah terminal, operator secara eksplisit memilih “pembayaran baru”.
+
+### 6.2 Resolver pembayaran API online
+
+API online wajib menyelesaikan intent melalui resolver/begin-intent sebelum mutasi bisnis:
+
+1. Client melakukan normalisasi intent pembayaran.
+2. Client menghitung `intentFingerprint` dan `intentFingerprintVersion` tanpa `noTransaksi`.
+3. Client meminta server menjalankan resolver/begin-intent di bawah `ScriptLock`.
+4. Server mencari seluruh kandidat pending yang cocok berdasarkan intent fingerprint beserta versinya dan scope bisnis yang relevan.
+5. Tepat satu kandidat: kembalikan referensi operasi existing untuk pemeriksaan status/recovery; jangan membuat `operationId` atau `noTransaksi` baru.
+6. Lebih dari satu kandidat atau journal tidak tepercaya: hentikan proses dan arahkan ke `MANUAL_REVIEW`; jangan memilih kandidat otomatis.
+7. Tidak ada kandidat: lanjut hanya jika operator secara eksplisit memulai intent baru. Bentuk `operationId` dan pesan `noTransaksi` masing-masing satu kali, hitung `operationFingerprint`/versinya dari payload bisnis lengkap, simpan kedua fingerprint beserta versi masing-masing di `PREPARED`, lalu lakukan read-back dan validasi sebelum side effect bisnis.
+
+Jika respons resolver hilang setelah `PREPARED` tersimpan, pemanggilan ulang harus menemukan dan mengembalikan referensi operasi yang sudah ada, bukan membuat identitas baru. Pending-match dan konflik adalah kondisi/hasil respons; keduanya tidak menambahkan status lifecycle.
+
+### 6.3 Replay pembayaran API offline
+
+Saat client benar-benar offline dan server tidak dapat dihubungi, client boleh membentuk identitas lokal. Sebelum menyatakan enqueue berhasil, simpan secara durable dan konsisten `operationId`, `noTransaksi`, `intentFingerprint`/versinya, `operationFingerprint`/versinya, dan payload bisnis asli yang telah dibekukan. Kegagalan penyimpanan berarti item tidak boleh dilaporkan telah diantrekan.
+
+Pada replay, server menjalankan pending lookup di bawah lock sebelum mutasi:
+
+1. Jika ditemukan pending yang cocok dan `operationId` sama, validasi juga `operationFingerprint`/versinya terhadap record existing. Jika cocok, gunakan operasi itu untuk status/recovery yang diizinkan; jangan mengulang mutasi. Jika berbeda, hentikan sebagai conflict tanpa mutasi.
+2. Jika intent cocok tetapi `operationId` berbeda, jangan merge identitas, mengganti `operationId` queue secara diam-diam, atau menjalankan mutasi. Tahan queue item dan kembalikan referensi pending untuk pemeriksaan.
+3. Jika lebih dari satu kandidat cocok atau journal tidak tepercaya, hentikan dan arahkan ke `MANUAL_REVIEW`.
+4. Jika tidak ada kandidat, validasi identitas serta kedua fingerprint/versi asal terhadap payload bisnis yang dibekukan, lalu gunakan `operationId` dan `noTransaksi` asal untuk membuat/read-back `PREPARED` dan melanjutkan melalui lifecycle yang sama. Jangan membentuk identitas pengganti.
+
+Pending-match dengan ID berbeda dan konflik identitas adalah kondisi/label respons, bukan status lifecycle baru. Status journal yang digunakan tetap hanya status yang ditetapkan pada §7 dan spesifikasi lifecycle #22.
 
 ## 7. Status lifecycle dan respons API konseptual
 
@@ -320,13 +348,27 @@ Required staging evidence: operation ID/fingerprint match, status transitions re
 8. Queue offline menyimpan identity/fingerprint/payload durable dan hanya menghapus setelah hasil terminal dipastikan. Legacy payload tanpa ID tidak boleh diberi ID baru lalu replay otomatis.
 9. `TXN_JOURNAL` layak hanya secara bersyarat sebagai ledger operasional; bukan storage ACID/durability guarantee. Jangan membuat/mengubah sheet sebelum approval dan ukur kapasitas/retensi.
 
-### 11.3 Keputusan pemilik yang diperlukan
+### 11.3 Status keputusan pemilik dan rincian teknis tersisa
 
-- Persetujuan storage journal, schema Google Sheets bila menggunakan `TXN_JOURNAL`, akses/proteksi, retensi, arsip, dan toleransi risiko durability.
-- UUID format/version prefix, ruang lingkup unik deployment, aturan import/legacy, dan kebijakan operasi baru dengan fingerprint sama setelah terminal.
-- Canonical rules untuk ID/case, tanggal/timezone, angka meter, keterangan/alasan, urutan array, referensi foto, serta masa dukungan payload offline lama.
-- Batas ukuran snapshot/journal, status retensi, prosedur manual untuk `MANUAL_REVIEW`, serta apakah replace-master akan mengabaikan atau menolak `transactions` yang ikut dalam payload.
-- Kontrak status/respons baru, perilaku UI/offline dead-letter, dan apakah perubahan API kompatibilitas dibolehkan pada tahap implementasi terpisah.
+Keputusan pemilik D-01 sampai D-18 telah disetujui dan dicatat di #24, termasuk keputusan yang ditetapkan sebagai default aman. Ringkasannya:
+
+- **D-01–D-02:** `TXN_JOURNAL` dan schema berkolom terstruktur.
+- **D-03–D-04:** operationId dan pemisahan `intentFingerprint`/`operationFingerprint`, masing-masing dengan versi sendiri.
+- **D-05–D-08:** semantik retry/nextAction, concurrency, pembayaran identik yang sah, dan pemisahan semua ID.
+- **D-09:** SHA-256 atas canonical UTF-8 berversi.
+- **D-10–D-13:** snapshot, batas recovery, penanganan PREPARED lama, kapasitas/retensi.
+- **D-14–D-16:** perlindungan journal, rekonsiliasi read-only, dan lock fail-closed.
+- **D-17–D-18:** perlakuan legacy offline queue dan pemetaan entry point/dependensi sebelum allowlist final.
+
+Persetujuan keputusan tersebut bukan bukti implementasi, bukan hasil runtime/staging, dan bukan izin mulai implementasi. Rincian teknis atau buktinya yang masih tersisa:
+
+1. Canonical byte sequence final dan test vector SHA-256 yang menghasilkan digest identik di GAS/browser.
+2. Pemetaan serta isolasi lingkungan staging yang dapat dibuktikan.
+3. Kapasitas journal, batas snapshot, kuota, retensi numerik, dan alarm operasional.
+4. Pemisahan penyimpanan snapshot di Sheet dan Drive, termasuk aturan ukuran, pointer, checksum, dan staging-only.
+5. Kontrak wire response/API serta kompatibilitas UI dan offline queue.
+6. Runbook `MANUAL_REVIEW` dan otorisasi recovery.
+7. Pemetaan entry point/dependensi dan allowlist implementasi final per file.
 
 ### 11.4 Belum terbukti tanpa runtime test
 
