@@ -2984,9 +2984,13 @@ function diagnostikKonsistensiTransaksi_() {
     var normalizeId = function(value) { return String(value || "").trim(); };
     var normalizeCustomer = function(value) { return normalizeId(value).toUpperCase(); };
     var normalizeText = function(value) { return String(value || "").trim().toUpperCase(); };
+    // Financial mirror values must be present and whole-number amounts.
+    // Do not coerce blank/null to zero or round fractional/corrupt values into a match.
     var toAmount = function(value) {
+      if (value === null || value === undefined || value === "") return NaN;
+      if (typeof value === "boolean") return NaN;
       var n = Number(value);
-      return isFinite(n) ? Math.round(n) : NaN;
+      return isFinite(n) && Math.floor(n) === n ? n : NaN;
     };
     var isRevisionOnly = function(method) {
       var m = normalizeText(method);
