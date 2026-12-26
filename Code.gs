@@ -2988,6 +2988,7 @@ function diagnostikKonsistensiTransaksi_() {
     // Do not coerce blank/null to zero or round fractional/corrupt values into a match.
     var toAmount = function(value) {
       if (value === null || value === undefined || value === "") return NaN;
+      if (typeof value === "string" && value.trim() === "") return NaN;
       if (typeof value === "boolean") return NaN;
       var n = Number(value);
       return isFinite(n) && Math.floor(n) === n ? n : NaN;
