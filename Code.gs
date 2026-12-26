@@ -16,16 +16,12 @@
  */
 
 function onOpen() {
+  // Simple onOpen trigger must not call DriveApp; menu actions perform the
+  // authorized staging validation immediately before any operation.
   var ui = SpreadsheetApp.getUi();
-  try {
-    assertStagingEnvironment_();
-  } catch (stagingErr) {
-    ui.createMenu("⚠️ AMS STAGING")
-      .addItem("Konfigurasi belum valid — lihat detail", "showStagingConfigStatus_")
-      .addToUi();
-    return;
-  }
   ui.createMenu("💧 AIR System")
+    .addItem("🔐 Cek Konfigurasi Staging", "showStagingConfigStatus_")
+    .addSeparator()
     .addItem("📊 Form Catat Meter Air", "dialogInputMeter")
     .addItem("✏️ Revisi Catatan Meter Pelanggan", "dialogRevisiMeter")
     .addItem("↩️ Batalkan Catatan Meter (Reset)", "dialogBatalCatatMeter")
