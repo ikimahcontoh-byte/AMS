@@ -3224,7 +3224,7 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
   var iter = backupFolder.searchFiles("title contains 'BACKUP_AIR_' and trashed = false");
   while (iter.hasNext()) {
     var file = iter.next();
-    var match = String(file.getName() || "").match(/^BACKUP_AIR_(\\d{8})-(\\d{6})$/);
+    var match = String(file.getName() || "").match(/^BACKUP_AIR_(\d{8})-(\d{6})$/);
     if (match) {
       backups.push({
         file: file,
