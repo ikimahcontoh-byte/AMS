@@ -88,10 +88,10 @@ Those cases require a finalized per-operation schema and must not be invented fr
 |---|---|
 | Literal canonical text and UTF-8 bytes | DOCUMENTED |
 | SHA-256 known answers | GENERATED AND VERIFIED AGAINST PYTHON hashlib.sha256; all five digest and UTF-8 hex values match the literal canonical text |
-| TypeScript consumer | NOT IMPLEMENTED |
-| Apps Script consumer | NOT IMPLEMENTED |
-| Cross-runtime parity | NOT RUN |
+| TypeScript consumer | IMPLEMENTED IN ISOLATED MODULE; EXECUTION NOT YET VERIFIED |
+| Apps Script consumer | IMPLEMENTED AS ISOLATED .gs HELPER; EXECUTION NOT YET VERIFIED IN GOOGLE APPS SCRIPT |
+| Cross-runtime parity | VITEST PARITY HARNESS ADDED; NOT YET EXECUTED |
 | Business operation schemas | NOT FROZEN |
 | Safe mutation/replay | NOT AUTHORIZED |
 
-**Conclusion:** the byte envelope now has reproducible reference vectors. This is not an application implementation and does not close T4-01.
+**Conclusion:** the byte envelope now has reproducible reference vectors and isolated TypeScript/Apps Script implementations with a shared Vitest parity harness. The harness has not yet been executed in this repository or in a real Apps Script runtime. This is not an application integration and does not close T4-01.
