@@ -85,3 +85,15 @@ The recovery design is now implemented in code, but it is **not yet runtime-veri
 - `new Function(Api.gs)`: PASS (V8 syntax parse).
 - GitHub Actions CI for the current branch head: queued/in progress at last check; result not yet available.
 - TypeScript/Vitest/build and live GAS runtime/fault-injection: still pending.
+
+
+## CI update
+
+- GitHub Actions **CI run #52** for code commit `b4159830c639f8768273ee41eac94ccec735d1a3`: **SUCCESS**.
+- Completed steps: dependency install, security audit, TypeScript type-check, unit tests, and production build.
+- The only commit after that CI head is this progress-document update; no application code changed after the tested code commit.
+- GAS runtime/fault-injection is not covered by this CI workflow.
+
+## T3-02 source-baseline clarification
+
+Re-reading the current `main` implementation confirms it already builds `cRows` and all `mRows` (including Drive photo uploads) before clearing the live customer/meter ranges. The new Wave 1B change adds an explicit flush after the new meter rows are written and before old-photo cleanup. The remaining acceptance check is staging runtime/failure-path verification.
