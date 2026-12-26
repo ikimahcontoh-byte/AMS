@@ -25,6 +25,7 @@ function migrasiV2DryRun() {
 }
 
 function migrasiV2(dryRun) {
+  assertStagingEnvironment_();
   var isDryRun = dryRun === true;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var steps = [];
@@ -40,7 +41,7 @@ function migrasiV2(dryRun) {
   } else {
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(plannedBackupName);
+      backupCopy = createStagingBackupCopy_(plannedBackupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
       backupName = plannedBackupName;
       steps.push("Backup dibuat: " + backupName);

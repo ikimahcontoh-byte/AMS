@@ -72,6 +72,7 @@ function setupSemuaSheetInternal_(forceReset) {
 }
 
 function setupSemuaSheet() {
+  if (!requireStagingMenuAction_()) return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) {
     try {
@@ -98,6 +99,7 @@ function setupSemuaSheet() {
 }
 
 function resetTotalDenganKonfirmasi() {
+  if (!requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var promptRes = ui.prompt(
     "⚠️ RESET TOTAL SEMUA DATA",
@@ -132,7 +134,7 @@ function resetTotalDenganKonfirmasi() {
     backupName = "BACKUP_AIR_RESET_" + stamp;
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      backupCopy = createStagingBackupCopy_(backupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
     } catch (errBackup) {
       if (backupCopy && backupCopy.setTrashed) {
