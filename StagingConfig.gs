@@ -1,18 +1,24 @@
 /**
- * STAGING-ONLY DRIVE / SPREADSHEET BOUNDARY
+ * ====================================================================
+ * AMS — STAGING-ONLY DRIVE / SPREADSHEET BOUNDARY
+ * ====================================================================
+ *
+ * KHUSUS PROJECT STAGING.
  *
  * Required Script Properties:
  * AMS_ENVIRONMENT=STAGING
- * AMS_ENVIRONMENT_ID=AMS-STAGING-WAVE1B (or another non-secret staging label)
+ * AMS_ENVIRONMENT_ID=AMS-STAGING-WAVE1B
  * AMS_EXPECTED_SPREADSHEET_ID=<staging spreadsheet ID>
- * AMS_DRIVE_ROOT_FOLDER_ID=<dedicated staging root folder ID>
- * AMS_PHOTO_FOLDER_ID=<photo folder inside the staging root>
- * AMS_BACKUP_FOLDER_ID=<backup folder inside the staging root>
- * AMS_SNAPSHOT_FOLDER_ID=<snapshot folder inside the staging root>
+ * AMS_DRIVE_ROOT_FOLDER_ID=<staging root folder ID>
+ * AMS_PHOTO_FOLDER_ID=<photo folder ID>
+ * AMS_BACKUP_FOLDER_ID=<backup folder ID>
+ * AMS_SNAPSHOT_FOLDER_ID=<snapshot folder ID>
  *
- * This file intentionally fails closed. Do not copy this staging configuration
- * into production without a separate production-specific review.
+ * Jangan salin konfigurasi ini ke production.
+ * Semua operasi harus gagal tertutup jika validasi gagal.
  */
+
+// 1. MEMBACA KONFIGURASI
 function getStagingConfig_() {
   var props = PropertiesService.getScriptProperties();
   var cfg = {
@@ -24,6 +30,7 @@ function getStagingConfig_() {
     backupFolderId: String(props.getProperty("AMS_BACKUP_FOLDER_ID") || "").trim(),
     snapshotFolderId: String(props.getProperty("AMS_SNAPSHOT_FOLDER_ID") || "").trim()
   };
+
   var required = [
     ["AMS_ENVIRONMENT", cfg.environment],
     ["AMS_ENVIRONMENT_ID", cfg.environmentId],
@@ -33,20 +40,26 @@ function getStagingConfig_() {
     ["AMS_BACKUP_FOLDER_ID", cfg.backupFolderId],
     ["AMS_SNAPSHOT_FOLDER_ID", cfg.snapshotFolderId]
   ];
+
   for (var i = 0; i < required.length; i++) {
-    if (!required[i][1]) throw new Error("STAGING_CONFIG_MISSING: " + required[i][0]);
+    if (!required[i][1]) {
+      throw new Error("STAGING_CONFIG_MISSING: " + required[i][0]);
+    }
   }
+
   if (cfg.environment !== "STAGING") {
     throw new Error("STAGING_ENVIRONMENT_REQUIRED: AMS_ENVIRONMENT harus bernilai STAGING.");
   }
   return cfg;
 }
 
+// 2. VALIDASI HUBUNGAN FOLDER
 function isFolderWithinRoot_(folder, rootFolderId) {
   if (!folder || !rootFolderId) return false;
   var pending = [folder];
   var visited = {};
   var depth = 0;
+
   while (pending.length && depth < 200) {
     var current = pending.shift();
     var id = current && current.getId ? current.getId() : "";
@@ -60,6 +73,7 @@ function isFolderWithinRoot_(folder, rootFolderId) {
   return false;
 }
 
+// 3. VALIDASI FOLDER ANAK LANGSUNG
 function isDirectChildOfFolder_(folder, parentFolderId) {
   if (!folder || !parentFolderId) return false;
   var parents = folder.getParents();
@@ -69,9 +83,11 @@ function isDirectChildOfFolder_(folder, parentFolderId) {
   return false;
 }
 
+// 4. VALIDASI LINGKUNGAN STAGING
 function assertStagingEnvironment_() {
   var cfg = getStagingConfig_();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+
   if (!ss || !ss.getId || ss.getId() !== cfg.spreadsheetId) {
     throw new Error("STAGING_SPREADSHEET_MISMATCH: spreadsheet aktif tidak cocok dengan konfigurasi staging.");
   }
@@ -80,26 +96,34 @@ function assertStagingEnvironment_() {
   var photo = DriveApp.getFolderById(cfg.photoFolderId);
   var backup = DriveApp.getFolderById(cfg.backupFolderId);
   var snapshot = DriveApp.getFolderById(cfg.snapshotFolderId);
-  if (cfg.photoFolderId === cfg.backupFolderId ||
-      cfg.photoFolderId === cfg.snapshotFolderId ||
-      cfg.backupFolderId === cfg.snapshotFolderId) {
+
+  if (
+    cfg.photoFolderId === cfg.backupFolderId ||
+    cfg.photoFolderId === cfg.snapshotFolderId ||
+    cfg.backupFolderId === cfg.snapshotFolderId
+  ) {
     throw new Error("STAGING_FOLDER_IDS_NOT_UNIQUE: folder foto, backup, dan snapshot wajib berbeda.");
   }
-  if (!isDirectChildOfFolder_(photo, root.getId()) ||
-      !isDirectChildOfFolder_(backup, root.getId()) ||
-      !isDirectChildOfFolder_(snapshot, root.getId())) {
+
+  if (
+    !isDirectChildOfFolder_(photo, root.getId()) ||
+    !isDirectChildOfFolder_(backup, root.getId()) ||
+    !isDirectChildOfFolder_(snapshot, root.getId())
+  ) {
     throw new Error("STAGING_FOLDER_BOUNDARY_MISMATCH: folder foto, backup, dan snapshot wajib menjadi folder anak langsung dari root staging.");
   }
 
   var spreadsheetFile = DriveApp.getFileById(ss.getId());
   var spreadsheetParents = spreadsheetFile.getParents();
   var spreadsheetInsideRoot = false;
+
   while (spreadsheetParents.hasNext()) {
     if (spreadsheetParents.next().getId() === root.getId()) {
       spreadsheetInsideRoot = true;
       break;
     }
   }
+
   if (!spreadsheetInsideRoot) {
     throw new Error("STAGING_SPREADSHEET_OUTSIDE_ROOT: spreadsheet tidak berada di root staging yang ditentukan.");
   }
@@ -111,16 +135,21 @@ function assertStagingEnvironment_() {
   };
 }
 
+// 5. AKSES FOLDER FOTO STAGING
 function getStagingPhotoFolder_() {
   assertStagingEnvironment_();
-  return DriveApp.getFolderById(getStagingConfig_().photoFolderId);
+  var cfg = getStagingConfig_();
+  return DriveApp.getFolderById(cfg.photoFolderId);
 }
 
+// 6. AKSES FOLDER BACKUP STAGING
 function getStagingBackupFolder_() {
   assertStagingEnvironment_();
-  return DriveApp.getFolderById(getStagingConfig_().backupFolderId);
+  var cfg = getStagingConfig_();
+  return DriveApp.getFolderById(cfg.backupFolderId);
 }
 
+// 7. MEMBUAT BACKUP KHUSUS STAGING
 function createStagingBackupCopy_(fileName) {
   if (!fileName || !/^BACKUP_/.test(String(fileName))) {
     throw new Error("STAGING_BACKUP_NAME_INVALID");
@@ -130,26 +159,27 @@ function createStagingBackupCopy_(fileName) {
   return DriveApp.getFileById(ss.getId()).makeCopy(String(fileName), folder);
 }
 
+// 8. VALIDASI LOKASI FILE FOTO
 function isFileWithinStagingPhotoTree_(file) {
   if (!file || !file.getId) return false;
   assertStagingEnvironment_();
   var cfg = getStagingConfig_();
   var photoRoot = DriveApp.getFolderById(cfg.photoFolderId);
   var parents = file.getParents();
+
   while (parents.hasNext()) {
-    if (isFolderWithinRoot_(parents.next(), photoRoot.getId())) return true;
+    var parent = parents.next();
+    if (isFolderWithinRoot_(parent, photoRoot.getId())) return true;
   }
   return false;
 }
 
+// 9. IDENTITAS STAGING UNTUK PING API
 function getStagingIdentityForPing_() {
   return assertStagingEnvironment_();
 }
 
-/**
- * Guard for spreadsheet menu handlers. Shows a concise message and returns
- * false instead of allowing a menu action to continue on an unverified file.
- */
+// 10. GUARD UNTUK MENU SPREADSHEET
 function requireStagingMenuAction_() {
   try {
     assertStagingEnvironment_();
@@ -166,6 +196,7 @@ function requireStagingMenuAction_() {
   }
 }
 
+// 11. MENU PEMERIKSAAN KONFIGURASI
 function showStagingConfigStatus_() {
   var ui = SpreadsheetApp.getUi();
   try {
@@ -178,4 +209,9 @@ function showStagingConfigStatus_() {
       ui.ButtonSet.OK
     );
   }
+}
+
+// 12. FUNGSI PUBLIK — MUNCUL DI DROPDOWN RUN
+function jalankanCekKonfigurasiStaging() {
+  showStagingConfigStatus_();
 }
