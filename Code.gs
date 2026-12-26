@@ -510,8 +510,7 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
       return "";
     }
 
-    var rootFolders = DriveApp.getFoldersByName(FOTO_ROOT_FOLDER_NAME);
-    var rootFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(FOTO_ROOT_FOLDER_NAME);
+    var rootFolder = getStagingPhotoFolder_();
 
     var periodName = formatPeriodeCode(periodeText) || "Umum";
     var subFolders = rootFolder.getFoldersByName(periodName);
@@ -543,7 +542,12 @@ function hapusFotoMeterDrive_(fotoUrlOrId) {
       ? extractDriveFileIdGas_(fotoUrlOrId)
       : "";
     if (fileId) {
-      DriveApp.getFileById(fileId).setTrashed(true);
+      var photoFile = DriveApp.getFileById(fileId);
+      if (!isFileWithinStagingPhotoTree_(photoFile)) {
+        console.warn("Penghapusan foto ditolak: file berada di luar folder foto staging.");
+        return;
+      }
+      photoFile.setTrashed(true);
       try {
         CacheService.getScriptCache().remove("AIR_PHOTO_AUTH_" + fileId);
       } catch (ePhotoCacheDel) {}
