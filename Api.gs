@@ -32,9 +32,16 @@ function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || "";
 
   try {
+    var stagingIdentity = assertStagingEnvironment_();
     var result = {};
     if (action === "ping") {
-      result = { status: "success", apiVersion: API_VERSION, message: "AIR Management System API aktif." };
+      result = {
+        status: "success",
+        apiVersion: API_VERSION,
+        environment: stagingIdentity.environment,
+        environmentId: stagingIdentity.environmentId,
+        message: "AIR Management System STAGING API aktif."
+      };
     } else if (
       action === "getUsers" ||
       action === "getAllData" ||
@@ -78,6 +85,18 @@ function doPost(e) {
       success: false,
       status: "error",
       message: "Format JSON tidak valid."
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  try {
+    assertStagingEnvironment_();
+  } catch (stagingErr) {
+    return ContentService.createTextOutput(JSON.stringify({
+      success: false,
+      status: "error",
+      code: "STAGING_ENVIRONMENT_BLOCKED",
+      retryable: false,
+      message: String(stagingErr && stagingErr.message ? stagingErr.message : stagingErr)
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
@@ -2088,7 +2107,7 @@ function resetAllDataApi_(data, session) {
   var resetBackupName = "BACKUP_AIR_" + stampResetBackup;
   var resetBackupFile = null;
   try {
-    resetBackupFile = DriveApp.getFileById(ss.getId()).makeCopy(resetBackupName);
+    resetBackupFile = createStagingBackupCopy_(resetBackupName);
     bersihkanSheetUsersPadaBackup_(resetBackupFile);
   } catch (errResetBackup) {
     if (resetBackupFile && resetBackupFile.setTrashed) {
@@ -2753,7 +2772,7 @@ function sinkronkanSemuaDataDariApp(payload) {
     backupName = "BACKUP_AIR_" + stampBackup;
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      backupCopy = createStagingBackupCopy_(backupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
     } catch (errBackup) {
       if (backupCopy && backupCopy.setTrashed) {
@@ -3198,43 +3217,22 @@ function sinkronkanSemuaDataDariApp(payload) {
 }
 
 function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
+  var backupFolder = getStagingBackupFolder_();
   var keepRecent = Math.max(1, Number(maxKeepRecent) || MAX_DRIVE_BACKUPS);
   var keepDays = Math.max(1, Number(dailyRetentionDays) || MAX_DAILY_BACKUP_DAYS);
   var backups = [];
-  var seenIds = {};
-  var collectFromIter = function(iter) {
-    while (iter.hasNext()) {
-      var file = iter.next();
-      var fid = file.getId ? file.getId() : "";
-      if (fid && seenIds[fid]) continue;
-      if (fid) seenIds[fid] = true;
-      var match = String(file.getName() || "").match(/^BACKUP_AIR_(\d{8})-(\d{6})$/);
-      if (match) {
-        backups.push({
-          file: file,
-          createdMs: file.getDateCreated ? file.getDateCreated().getTime() : 0,
-          name: file.getName(),
-          dateKey: match[1]
-        });
-      }
+  var iter = backupFolder.searchFiles("title contains 'BACKUP_AIR_' and trashed = false");
+  while (iter.hasNext()) {
+    var file = iter.next();
+    var match = String(file.getName() || "").match(/^BACKUP_AIR_(\\d{8})-(\\d{6})$/);
+    if (match) {
+      backups.push({
+        file: file,
+        createdMs: file.getDateCreated ? file.getDateCreated().getTime() : 0,
+        name: file.getName(),
+        dateKey: match[1]
+      });
     }
-  };
-
-  var usedParentFolders = false;
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (ss && ss.getId) {
-      var parents = DriveApp.getFileById(ss.getId()).getParents();
-      while (parents.hasNext()) {
-        usedParentFolders = true;
-        var folder = parents.next();
-        collectFromIter(folder.searchFiles("title contains 'BACKUP_AIR_' and trashed = false"));
-      }
-    }
-  } catch (errParent) {}
-
-  if (!usedParentFolders) {
-    collectFromIter(DriveApp.searchFiles("title contains 'BACKUP_AIR_' and trashed = false"));
   }
   if (backups.length <= keepRecent) return;
   backups.sort(function(a, b) {
@@ -3254,9 +3252,7 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
       keptByDay[b.dateKey] = true;
       continue;
     }
-    try {
-      b.file.setTrashed(true);
-    } catch (errTrash) {}
+    b.file.setTrashed(true);
   }
 }
 
