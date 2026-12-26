@@ -118,6 +118,7 @@ function createStagingBackupCopy_(fileName) {
 
 function isFileWithinStagingPhotoTree_(file) {
   if (!file || !file.getId) return false;
+  assertStagingEnvironment_();
   var cfg = getStagingConfig_();
   var photoRoot = DriveApp.getFolderById(cfg.photoFolderId);
   var parents = file.getParents();
