@@ -14,20 +14,20 @@ function runCanonicalFingerprintEnvelopeGasTests_() {
   function eq(a,b,label) { if (a !== b) throw new Error(label+' mismatch'); count++; }
   function throws(fn,label) { var failed=false; try { fn(); } catch(e) { failed=true; } if(!failed) throw new Error('Expected rejection: '+label); count++; }
   fixtures.forEach(function(f,i) {
-    var out=amsEncodeCanonicalEnvelope({domain:f[0],schemaVersion:1,fields:f[1]});
+    var out=amsEncodeCanonicalEnvelope_({domain:f[0],schemaVersion:1,fields:f[1]});
     eq(out.canonicalText,f[2],'fixture '+i+' text');
     eq(out.utf8Hex,f[3],'fixture '+i+' bytes');
     eq(out.sha256Hex,f[4],'fixture '+i+' digest');
   });
-  throws(function(){var a=new Array(2);a[1]=['x','y'];amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:1,fields:a});},'sparse fields');
-  throws(function(){amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:1,fields:[['__proto__','a'],['__proto__','b']]});},'duplicate field');
-  throws(function(){amsEncodeCanonicalEnvelope({domain:'',schemaVersion:1,fields:[]});},'empty domain');
-  throws(function(){amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:0,fields:[]});},'schema version');
-  throws(function(){amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:1,fields:[['x',NaN]]});},'NaN');
-  var lone=amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:1,fields:[['value','\uD800']]});
+  throws(function(){var a=new Array(2);a[1]=['x','y'];amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:1,fields:a});},'sparse fields');
+  throws(function(){amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:1,fields:[['__proto__','a'],['__proto__','b']]});},'duplicate field');
+  throws(function(){amsEncodeCanonicalEnvelope_({domain:'',schemaVersion:1,fields:[]});},'empty domain');
+  throws(function(){amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:0,fields:[]});},'schema version');
+  throws(function(){amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:1,fields:[['x',NaN]]});},'NaN');
+  var lone=amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:1,fields:[['value','\uD800']]});
   if(lone.canonicalText.indexOf('\\ud800')===-1) throw new Error('lone surrogate was not escaped');
   count++;
-  var hashes=[null,'',0].map(function(v){return amsEncodeCanonicalEnvelope({domain:'x',schemaVersion:1,fields:[['value',v]]}).sha256Hex;});
+  var hashes=[null,'',0].map(function(v){return amsEncodeCanonicalEnvelope_({domain:'x',schemaVersion:1,fields:[['value',v]]}).sha256Hex;});
   eq(Object.keys(hashes.reduce(function(o,h){o[h]=1;return o;},{})).length,3,'null/empty/zero');
   return {ok:true,assertions:count,fixtures:fixtures.length,note:'No AMS resources accessed.'};
 }
