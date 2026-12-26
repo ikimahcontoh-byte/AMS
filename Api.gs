@@ -2063,6 +2063,10 @@ function resetAllDataApi_(data, session) {
   }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var pendingReset = cariPendingTransaksiT4ApaPun_();
+  if (pendingReset) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Reset ditahan karena transaksi " + pendingReset.noTransaksi + " masih menunggu pemulihan pembayaran." };
+  }
   var sheetUsers = ensureUsersSheet(ss);
   var rows = sheetUsers.getDataRange().getValues();
   var verifiedRow = null;
@@ -2381,6 +2385,10 @@ function deleteCustomerApi(data) {
   if (!sheetPelanggan || !sheetInput) throw new Error("Sheet DATA PELANGGAN atau INPUT METER belum dibuat.");
 
   var targetId = id.toUpperCase();
+  var pendingDeleteCustomer = cariPendingPelangganT4_(targetId);
+  if (pendingDeleteCustomer) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan memiliki transaksi tertunda (" + pendingDeleteCustomer.noTransaksi + "). Selesaikan pemulihan sebelum menghapus pelanggan." };
+  }
   var customers = sheetPelanggan.getDataRange().getValues();
   var custRow = -1;
   var deletedSnapshot = "";
@@ -2524,6 +2532,10 @@ function updateCustomerApi(data) {
   var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
   var id = String(data.id || "").trim();
   if (!id) return { success: false, status: "error", message: "ID kosong." };
+  var pendingUpdateCustomer = cariPendingPelangganT4_(id);
+  if (pendingUpdateCustomer) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan memiliki transaksi tertunda (" + pendingUpdateCustomer.noTransaksi + "). Selesaikan pemulihan sebelum mengubah data pelanggan." };
+  }
   if (!sheetPelanggan) throw new Error("Sheet DATA PELANGGAN belum dibuat.");
 
   var customers = sheetPelanggan.getDataRange().getValues();
