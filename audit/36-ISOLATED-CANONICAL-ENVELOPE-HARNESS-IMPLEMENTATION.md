@@ -88,3 +88,13 @@ A follow-up review found a JavaScript edge case not covered by the original vect
 Both encoders now iterate by numeric index and explicitly reject a missing own-property slot. Regression coverage was added for sparse arrays, invalid envelope headers, malformed tuples, and the distinct scalar representations `null`, empty string, and numeric zero.
 
 Status remains source-only: these new tests have been authored but not executed in Vitest or real Apps Script.
+
+
+## 9. Unicode serialization edge coverage
+
+Added a cross-encoder VM test for:
+- A lone UTF-16 high surrogate, which well-formed JSON serialization should escape rather than emit as invalid UTF-8.
+- U+2028 and U+2029 line/paragraph separators.
+- Embedded newline, tab, and carriage-return control characters.
+
+The test compares the complete TypeScript and Apps Script-helper outputs and asserts the lone surrogate is escaped in canonical JSON. This remains a test authored but not executed; actual Apps Script runtime verification is still required.
