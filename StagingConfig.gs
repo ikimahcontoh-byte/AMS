@@ -60,6 +60,15 @@ function isFolderWithinRoot_(folder, rootFolderId) {
   return false;
 }
 
+function isDirectChildOfFolder_(folder, parentFolderId) {
+  if (!folder || !parentFolderId) return false;
+  var parents = folder.getParents();
+  while (parents.hasNext()) {
+    if (parents.next().getId() === parentFolderId) return true;
+  }
+  return false;
+}
+
 function assertStagingEnvironment_() {
   var cfg = getStagingConfig_();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -71,10 +80,15 @@ function assertStagingEnvironment_() {
   var photo = DriveApp.getFolderById(cfg.photoFolderId);
   var backup = DriveApp.getFolderById(cfg.backupFolderId);
   var snapshot = DriveApp.getFolderById(cfg.snapshotFolderId);
-  if (!isFolderWithinRoot_(photo, root.getId()) ||
-      !isFolderWithinRoot_(backup, root.getId()) ||
-      !isFolderWithinRoot_(snapshot, root.getId())) {
-    throw new Error("STAGING_FOLDER_BOUNDARY_MISMATCH: seluruh folder foto, backup, dan snapshot wajib berada di root staging.");
+  if (cfg.photoFolderId === cfg.backupFolderId ||
+      cfg.photoFolderId === cfg.snapshotFolderId ||
+      cfg.backupFolderId === cfg.snapshotFolderId) {
+    throw new Error("STAGING_FOLDER_IDS_NOT_UNIQUE: folder foto, backup, dan snapshot wajib berbeda.");
+  }
+  if (!isDirectChildOfFolder_(photo, root.getId()) ||
+      !isDirectChildOfFolder_(backup, root.getId()) ||
+      !isDirectChildOfFolder_(snapshot, root.getId())) {
+    throw new Error("STAGING_FOLDER_BOUNDARY_MISMATCH: folder foto, backup, dan snapshot wajib menjadi folder anak langsung dari root staging.");
   }
 
   var spreadsheetFile = DriveApp.getFileById(ss.getId());
