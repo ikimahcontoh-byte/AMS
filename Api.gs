@@ -191,6 +191,17 @@ function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
+  // T7-01: rekonsiliasi transaksi khusus Admin, READ-ONLY.
+  // Jalankan sebelum LockService utama karena diagnostik mengambil ScriptLock sendiri.
+  if (action === "reconcileTransactions") {
+    var authReconcile = requireAuth(token, "admin", true);
+    var reconcileRes = authReconcile.ok
+      ? diagnostikKonsistensiTransaksi_()
+      : authReconcile.response;
+    return ContentService.createTextOutput(JSON.stringify(reconcileRes))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
   // Layani getAllData terautentikasi SEBELUM LockService agar pembacaan data tidak menahan aksi tulis
   if (action === "getAllData") {
     var authAllFast = requireAuth(token, null, true);
@@ -3165,6 +3176,17 @@ function sinkronkanSemuaDataDariApp(payload) {
       }
     }
 
+
+    // T3-02 snapshot untuk pemulihan request-local; bukan pengganti journal/ACID.
+    function t3Snap(sh,n,c){if(!sh)return null;var g=sh.getRange(1,1,Math.max(1,n),c);return{sh:sh,n:Math.max(1,n),c:c,v:g.getValues(),f:g.getFormulas(),nf:g.getNumberFormats()};}
+    function t3Restore(p,clearN){if(!p)return;p.sh.getRange(1,1,Math.max(p.n,clearN||1),p.c).clearContent();var g=p.sh.getRange(1,1,p.n,p.c);g.setValues(p.v);g.setNumberFormats(p.nf);g.setFormulas(p.f);}
+    function t3Eq(a,b){if(a instanceof Date&&b instanceof Date)return a.getTime()===b.getTime();return String(a==null?"":a)===String(b==null?"":b);}
+    function t3Verify(sh,row,rows,cols){if(!sh)return rows.length===0;if(!rows.length)return true;var v=sh.getRange(row,1,rows.length,cols).getValues();for(var i=0;i<rows.length;i++)for(var j=0;j<cols;j++)if(!t3Eq(v[i][j],rows[i][j]))return false;return true;}
+    function t3VerifySnap(p){if(!p)return true;var g=p.sh.getRange(1,1,p.n,p.c),v=g.getValues(),f=g.getFormulas(),nf=g.getNumberFormats();for(var i=0;i<p.n;i++)for(var j=0;j<p.c;j++)if(!t3Eq(v[i][j],p.v[i][j])||f[i][j]!==p.f[i][j]||nf[i][j]!==p.nf[i][j])return false;return true;}
+    function t3Cleared(sh,start,end,cols){if(!sh||end<start)return true;var g=sh.getRange(start,1,end-start+1,cols),v=g.getValues(),f=g.getFormulas();for(var i=0;i<v.length;i++)for(var j=0;j<cols;j++)if(!t3Eq(v[i][j],"")||f[i][j])return false;return true;}
+    var oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow),5),oldM=t3Snap(sheetInput,Math.max(1,lastInputRow),11);
+    var oldS=sheetSetting?{sh:sheetSetting,v:sheetSetting.getRange("B1:B7").getValues(),f:sheetSetting.getRange("B1:B7").getFormulas(),nf:sheetSetting.getRange("B1:B7").getNumberFormats()}:null;
+    try {
     if (sheetSetting) {
       if (settings.tarifDefault) sheetSetting.getRange("B1").setValue(defaultTarif);
       if (settings.namaUsaha) sheetSetting.getRange("B2").setValue(safeCell_(settings.namaUsaha));
@@ -3201,30 +3223,22 @@ function sinkronkanSemuaDataDariApp(payload) {
         }
       }
 
-      // T3-02: pastikan penulisan master baru benar-benar tersimpan sebelum foto lama di-Trash.
-      // Jika setValues/flush gagal, cleanup foto lama tidak akan dijalankan.
-      SpreadsheetApp.flush();
 
-      if (typeof hapusFotoMeterDrive_ === "function") {
-        var keptFotoIds = {};
-        for (var kf = 0; kf < mRows.length; kf++) {
-          var kfRef = String(mRows[kf][10] || "").trim();
-          if (!kfRef) continue;
-          var kfId = typeof extractDriveFileIdGas_ === "function" ? extractDriveFileIdGas_(kfRef) : "";
-          if (kfId) keptFotoIds[kfId] = true;
-          keptFotoIds[kfRef] = true;
-        }
-        for (var oldKey in existingFotoMap) {
-          if (!Object.prototype.hasOwnProperty.call(existingFotoMap, oldKey)) continue;
-          var oldRef = existingFotoMap[oldKey];
-          var oldFileId = typeof extractDriveFileIdGas_ === "function" ? extractDriveFileIdGas_(oldRef) : "";
-          if ((!oldFileId || !keptFotoIds[oldFileId]) && !keptFotoIds[oldRef]) {
-            hapusFotoMeterDrive_(oldRef);
-          }
-        }
-      }
       counts.metersReplaced = mRows.length;
     }
+      SpreadsheetApp.flush();
+      if(!t3Verify(sheetPelanggan,2,cRows,5)||!t3Verify(sheetInput,2,mRows,11)||!t3Cleared(sheetPelanggan,cRows.length+2,lastCustomerRow,5)||!t3Cleared(sheetInput,mRows.length+2,lastInputRow,11))throw Error("MASTER_REPLACEMENT_READBACK_MISMATCH");
+      if(sheetSetting){var ex=[settings.tarifDefault?defaultTarif:null,settings.namaUsaha?safeCell_(settings.namaUsaha):null,settings.periodeAktif?cleanPeriode:null,settings.alamatUsaha?safeCell_(settings.alamatUsaha):null,settings.kontakHp?safeCell_(settings.kontakHp):null,settings.catatanStruk?safeCell_(settings.catatanStruk):null,settings.namaBankRek?safeCell_(settings.namaBankRek):null],av=sheetSetting.getRange("B1:B7").getValues();for(var si=0;si<7;si++)if(ex[si]!==null&&!t3Eq(av[si][0],ex[si]))throw Error("MASTER_SETTING_READBACK_MISMATCH");}
+    } catch(t3Err) {
+      var ok=false;
+      try{t3Restore(oldC,Math.max(lastCustomerRow,cRows.length+1));t3Restore(oldM,Math.max(lastInputRow,mRows.length+1));if(oldS){var sr=oldS.sh.getRange("B1:B7");sr.setValues(oldS.v);sr.setNumberFormats(oldS.nf);sr.setFormulas(oldS.f);}SpreadsheetApp.flush();ok=t3VerifySnap(oldC)&&t3VerifySnap(oldM);if(oldS){var sv=oldS.sh.getRange("B1:B7").getValues(),sf=oldS.sh.getRange("B1:B7").getFormulas();for(var si2=0;si2<7;si2++)if(!t3Eq(sv[si2][0],oldS.v[si2][0])||sf[si2][0]!==oldS.f[si2][0])ok=false;}}catch(rbErr){ok=false;}
+      // Hapus foto baru hanya jika rollback data terbukti berhasil. Jika MANUAL_REVIEW,
+      // foto mungkin masih direferensikan oleh baris parsial; pertahankan untuk investigasi.
+      if(ok&&typeof hapusFotoMeterDrive_==="function")for(var ni=0;ni<newUploadedFotoRefs.length;ni++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[ni]);}catch(ignoreNewPhoto){}}
+      return{success:false,status:"error",code:ok?"MASTER_REPLACEMENT_ROLLED_BACK":"MASTER_REPLACEMENT_MANUAL_REVIEW",recovery:ok?"VERIFIED_ROLLBACK":"MANUAL_REVIEW",message:ok?"Data master gagal diganti; nilai dan formula lama dipulihkan serta diverifikasi.":"Pemulihan data master tidak dapat diverifikasi. Hentikan operasi dan lakukan pemeriksaan manual.",error:String(t3Err)};
+    }
+    // Foto lama hanya di-Trash setelah read-back sukses; kegagalan cleanup tidak membatalkan data.
+    if(sheetInput&&typeof hapusFotoMeterDrive_==="function"){var keep={};for(var ki=0;ki<mRows.length;ki++){var rr=String(mRows[ki][10]||"").trim();if(rr){var ii=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(rr):"";if(ii)keep[ii]=true;keep[rr]=true;}}for(var oi in existingFotoMap){if(!Object.prototype.hasOwnProperty.call(existingFotoMap,oi))continue;var orf=existingFotoMap[oi],oid=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(orf):"";if((!oid||!keep[oid])&&!keep[orf])try{hapusFotoMeterDrive_(orf);}catch(cleanErr){console.error("Cleanup foto lama tertunda: "+cleanErr);}}}
   }
 
   SpreadsheetApp.flush();
