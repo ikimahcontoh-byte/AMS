@@ -158,4 +158,22 @@ describe('canonical fingerprint envelope — protocol vectors only', () => {
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(fixture.sha256Hex);
     }
   });
+
+  it('serializes lone surrogates and Unicode separators consistently across encoders', async () => {
+    const cases = [
+      { domain: 'x', schemaVersion: 1, fields: [['value', '\uD800']] },
+      { domain: 'x', schemaVersion: 1, fields: [['value', '\u2028\u2029']] },
+      { domain: 'x', schemaVersion: 1, fields: [['value', 'line\nfeed\tand\rreturn']] }
+    ];
+    for (const input of cases) {
+      const ts = await encodeCanonicalEnvelope(input as never);
+      expect(loadGasEncoder()(input)).toEqual(ts);
+    }
+    const loneSurrogate = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', '\uD800']]
+    });
+    expect(loneSurrogate.canonicalText).toContain('\\ud800');
+  });
+
+
 });
