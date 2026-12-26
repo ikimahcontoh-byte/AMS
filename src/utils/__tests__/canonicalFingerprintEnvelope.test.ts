@@ -121,6 +121,34 @@ describe('canonical fingerprint envelope — protocol vectors only', () => {
     }
   });
 
+
+  it('does not apply implicit Unicode normalization or trimming', async () => {
+    const nfc = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', '\u00e9']]
+    });
+    const nfd = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', 'e\u0301']]
+    });
+    const padded = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', ' e ']]
+    });
+    expect(nfc.sha256Hex).not.toBe(nfd.sha256Hex);
+    expect(padded.canonicalText).toContain(' e ');
+    expect(loadGasEncoder()({ domain: 'x', schemaVersion: 1, fields: [['value', '\u00e9']] })).toEqual(nfc);
+    expect(loadGasEncoder()({ domain: 'x', schemaVersion: 1, fields: [['value', 'e\u0301']] })).toEqual(nfd);
+  });
+
+  it('documents JSON number serialization equivalence for negative zero', async () => {
+    const negativeZero = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', -0]]
+    });
+    const positiveZero = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', 0]]
+    });
+    expect(negativeZero.canonicalText).toBe(positiveZero.canonicalText);
+    expect(negativeZero.sha256Hex).toBe(positiveZero.sha256Hex);
+  });
+
   it('confirms fixtures contain no BOM or trailing newline', () => {
     for (const fixture of fixtures) {
       const bytes = Buffer.from(fixture.utf8Hex, 'hex');

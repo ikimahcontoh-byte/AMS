@@ -70,3 +70,12 @@ Additional tests now cover:
 - Explicit Node imports for Buffer and process so the strict TypeScript check does not depend on ambient Node globals.
 
 These are source-level/test additions only. They do not resolve the open business decisions or make the generic envelope safe for production mutation identity.
+
+
+## 7. Scope clarification and normalization boundary
+
+The Vitest parity harness evaluates the Apps Script source in a Node VM with a test double for the Apps Script `Utilities` service. This checks the helper's JavaScript logic and expected byte/digest plumbing, but it is **not** execution inside Google's Apps Script runtime and does not validate the real `Utilities.computeDigest` / `Utilities.newBlob` behavior. A disposable Apps Script runtime check remains mandatory.
+
+The generic envelope deliberately performs no Unicode normalization or trimming. Added metamorphic tests assert that NFC and NFD inputs remain distinct and that surrounding spaces are preserved. Operation-specific adapters may normalize only fields whose business contract explicitly requires it.
+
+JSON serialization maps numeric negative zero and positive zero to the same canonical text. Business money fields must therefore remain strictly validated integer digit strings (as specified in #33), rather than relying on generic JavaScript number serialization.
