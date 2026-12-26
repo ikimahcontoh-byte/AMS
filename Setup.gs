@@ -72,6 +72,7 @@ function setupSemuaSheetInternal_(forceReset) {
 }
 
 function setupSemuaSheet() {
+  if (typeof requireStagingMenuAction_ === "function" && !requireStagingMenuAction_()) return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) {
     try {
@@ -98,6 +99,7 @@ function setupSemuaSheet() {
 }
 
 function resetTotalDenganKonfirmasi() {
+  if (typeof requireStagingMenuAction_ === "function" && !requireStagingMenuAction_()) return;
   var ui = SpreadsheetApp.getUi();
   var promptRes = ui.prompt(
     "⚠️ RESET TOTAL SEMUA DATA",
