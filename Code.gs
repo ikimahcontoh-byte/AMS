@@ -1717,6 +1717,15 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   var cleanAlasan = alasanCheck.value;
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var noTransaksiKey = String(noTransaksi || "").trim();
+  var pendingCancel = ambilPendingTransaksiT4_(noTransaksiKey);
+  if (pendingCancel) {
+    if (pendingCancel.operation === "CANCEL_PAYMENT") {
+      selesaikanPendingTransaksiT4_(ss, pendingCancel);
+      return { success: true, alreadyProcessed: true, message: "Pembatalan transaksi dipulihkan dan diselesaikan." };
+    }
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Transaksi ini sedang menunggu pemulihan operasi lain. Selesaikan pemulihan terlebih dahulu." };
+  }
   var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
   var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
   
@@ -1750,6 +1759,10 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   
   if (rRow === -1) {
     return { success: false, status: "error", message: "Transaksi " + noTransaksi + " tidak ditemukan!" };
+  }
+  var pendingCustomerIntent = cariPendingPelangganT4_(idPelanggan);
+  if (pendingCustomerIntent) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan ini memiliki transaksi yang perlu dipulihkan (" + pendingCustomerIntent.noTransaksi + "). Selesaikan pemulihan terlebih dahulu." };
   }
   if (alreadyCancelled) {
     return { success: true, alreadyProcessed: true, message: "Transaksi " + noTransaksi + " sudah dibatalkan." };
@@ -1790,60 +1803,40 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   ensureRiwayatExtendedHeaders_(sheetRiwayat);
   var nextCatatan = existingCatatan ? (existingCatatan + " | " + cancelNote) : cancelNote;
 
-  var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
-  if (sheetPembayaran) {
-    var dataPemb = sheetPembayaran.getDataRange().getValues();
-    for (var pIdx = 1; pIdx < dataPemb.length; pIdx++) {
-      if (String(dataPemb[pIdx][0]).trim() === String(noTransaksi).trim()) {
-        sheetPembayaran.getRange(pIdx + 1, 8, 1, 2).setValues([["DIBATALKAN", amanSel_(cancelNote)]]);
-        break;
-      }
-    }
-  }
-  
   var oldTunggakan = null;
   var updatedTunggakan = null;
   var customerFound = false;
+  var customerBalanceTarget = null;
+  var customerStatusTarget = "";
   var dataPelanggan = sheetPelanggan.getDataRange().getValues();
   for (var j = 1; j < dataPelanggan.length; j++) {
     if (String(dataPelanggan[j][0]).trim().toUpperCase() === String(idPelanggan).trim().toUpperCase()) {
       customerFound = true;
       var currentTunggakan = Number(dataPelanggan[j][3]) || 0;
-      var newTunggakan = currentTunggakan + jumlahBayar;
-      var newStatus = newTunggakan <= 0 ? "LUNAS" : "BELUM LUNAS";
+      customerBalanceTarget = currentTunggakan + jumlahBayar;
+      customerStatusTarget = customerBalanceTarget > 0 ? "BELUM LUNAS" : "LUNAS";
       oldTunggakan = currentTunggakan;
-      updatedTunggakan = newTunggakan;
-      sheetPelanggan.getRange(j + 1, 4, 1, 2).setValues([[newTunggakan, newStatus]]);
-
-      // Pastikan status baris pelanggan pada sheet INPUT METER ikut tersinkron secara langsung
-      var sheetInput = ss.getSheetByName("INPUT METER");
-      if (sheetInput && sheetInput.getLastRow() > 1) {
-        var targetIdUpper = String(idPelanggan).trim().toUpperCase();
-        var inputRows = sheetInput.getDataRange().getValues();
-        for (var m = 1; m < inputRows.length; m++) {
-          if (String(inputRows[m][0]).trim().toUpperCase() === targetIdUpper) {
-            var meterRecorded = inputRows[m][3] !== "" && inputRows[m][3] !== null;
-            var meterStatus = newTunggakan > 0 ? "BELUM LUNAS" : (meterRecorded ? "LUNAS" : "BELUM INPUT");
-            sheetInput.getRange(m + 1, 10).setValue(meterStatus);
-            break;
-          }
-        }
-      }
+      updatedTunggakan = customerBalanceTarget;
       break;
     }
   }
-  
-  if (closedCheck.isClosedPeriod && closedCheck.txMonthKey) {
-    sinkronkanBarisArsipTransaksi_(ss, closedCheck.txMonthKey, noTransaksi, {
-      metode: "DIBATALKAN",
-      catatan: nextCatatan
-    });
-  }
-  // JANGAN menimpa kolom H (nama kasir asli); simpan detail pembatalan di kolom K (CATATAN).
-  // Tandai DIBATALKAN di RIWAYAT terakhir setelah pengembalian saldo/status selesai.
-  sheetRiwayat.getRange(rRow, 7).setValue("DIBATALKAN");
-  sheetRiwayat.getRange(rRow, 11).setValue(amanSel_(nextCatatan));
-  SpreadsheetApp.flush();
+
+  var pendingCancellation = {
+    operation: "CANCEL_PAYMENT",
+    noTransaksi: String(noTransaksi).trim(),
+    idPelanggan: String(idPelanggan || "").trim(),
+    customerFound: customerFound,
+    customerBalanceTarget: customerBalanceTarget,
+    customerStatusTarget: customerStatusTarget,
+    cancelNote: cancelNote,
+    nextCatatan: nextCatatan,
+    isClosedPeriod: closedCheck.isClosedPeriod,
+    txMonthKey: closedCheck.txMonthKey || ""
+  };
+  // Simpan intent sebelum mutasi mirror/saldo; replay memakai target saldo absolut.
+  simpanPendingTransaksiT4_(pendingCancellation);
+  selesaikanPendingTransaksiT4_(ss, pendingCancellation);
+  // Helper pemulihan sudah menulis marker DIBATALKAN terakhir dan melakukan flush.
 
   var cancelMessage = customerFound
     ? "Transaksi " + noTransaksi + " (Rp " + jumlahBayar + ") berhasil dibatalkan dan tunggakan dikembalikan!"
