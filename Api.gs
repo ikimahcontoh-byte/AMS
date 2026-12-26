@@ -2063,6 +2063,10 @@ function resetAllDataApi_(data, session) {
   }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var pendingReset = cariPendingTransaksiT4ApaPun_();
+  if (pendingReset) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Reset ditahan karena transaksi " + pendingReset.noTransaksi + " masih menunggu pemulihan pembayaran." };
+  }
   var sheetUsers = ensureUsersSheet(ss);
   var rows = sheetUsers.getDataRange().getValues();
   var verifiedRow = null;
@@ -2381,6 +2385,10 @@ function deleteCustomerApi(data) {
   if (!sheetPelanggan || !sheetInput) throw new Error("Sheet DATA PELANGGAN atau INPUT METER belum dibuat.");
 
   var targetId = id.toUpperCase();
+  var pendingDeleteCustomer = cariPendingPelangganT4_(targetId);
+  if (pendingDeleteCustomer) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan memiliki transaksi tertunda (" + pendingDeleteCustomer.noTransaksi + "). Selesaikan pemulihan sebelum menghapus pelanggan." };
+  }
   var customers = sheetPelanggan.getDataRange().getValues();
   var custRow = -1;
   var deletedSnapshot = "";
@@ -2524,6 +2532,10 @@ function updateCustomerApi(data) {
   var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
   var id = String(data.id || "").trim();
   if (!id) return { success: false, status: "error", message: "ID kosong." };
+  var pendingUpdateCustomer = cariPendingPelangganT4_(id);
+  if (pendingUpdateCustomer) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan memiliki transaksi tertunda (" + pendingUpdateCustomer.noTransaksi + "). Selesaikan pemulihan sebelum mengubah data pelanggan." };
+  }
   if (!sheetPelanggan) throw new Error("Sheet DATA PELANGGAN belum dibuat.");
 
   var customers = sheetPelanggan.getDataRange().getValues();
@@ -2687,6 +2699,16 @@ function sinkronkanSemuaDataDariApp(payload) {
   }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var pendingPaymentRecovery = cariPendingTransaksiT4ApaPun_();
+  if (pendingPaymentRecovery) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "PAYMENT_RECOVERY_PENDING",
+      message: "Sinkronisasi master ditahan karena transaksi " + pendingPaymentRecovery.noTransaksi + " masih menunggu pemulihan pembayaran. Selesaikan transaksi tertunda terlebih dahulu."
+    };
+  }
   var customers = Array.isArray(req.customers) ? req.customers : [];
   var meterRecords = Array.isArray(req.meterRecords) ? req.meterRecords : [];
   var transactions = Array.isArray(req.transactions) ? req.transactions : [];
@@ -3178,6 +3200,11 @@ function sinkronkanSemuaDataDariApp(payload) {
           ensureLaporanRowCapacity_(ss, mRows.length + 1);
         }
       }
+
+      // T3-02: pastikan penulisan master baru benar-benar tersimpan sebelum foto lama di-Trash.
+      // Jika setValues/flush gagal, cleanup foto lama tidak akan dijalankan.
+      SpreadsheetApp.flush();
+
       if (typeof hapusFotoMeterDrive_ === "function") {
         var keptFotoIds = {};
         for (var kf = 0; kf < mRows.length; kf++) {
