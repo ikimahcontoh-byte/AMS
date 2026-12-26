@@ -132,7 +132,7 @@ function resetTotalDenganKonfirmasi() {
     backupName = "BACKUP_AIR_RESET_" + stamp;
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      backupCopy = createStagingBackupCopy_(backupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
     } catch (errBackup) {
       if (backupCopy && backupCopy.setTrashed) {
