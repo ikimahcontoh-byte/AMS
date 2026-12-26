@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
-import process from 'node:process';
+import { cwd } from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { encodeCanonicalEnvelope } from '../canonicalFingerprintEnvelope';
 
@@ -46,7 +46,7 @@ const fixtures = [
 ] as const;
 
 function loadGasEncoder() {
-  const source = readFileSync(resolve(process.cwd(), 'CanonicalFingerprintEnvelope.gs'), 'utf8');
+  const source = readFileSync(resolve(cwd(), 'CanonicalFingerprintEnvelope.gs'), 'utf8');
   const Utilities = {
     DigestAlgorithm: { SHA_256: 'SHA-256' },
     Charset: { UTF_8: 'UTF-8' },
