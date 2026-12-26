@@ -17,8 +17,7 @@ import {
   History,
   ShieldAlert,
   AlertTriangle,
-  Loader2,
-  ExternalLink
+  Loader2
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeMeterPhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
@@ -697,18 +696,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {thumbPhoto.driveViewUrl && (
-                      <a
-                        href={thumbPhoto.driveViewUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="p-1.5 rounded-lg bg-slate-800 text-cyan-300 hover:bg-slate-700 transition-colors"
-                        title="Buka di Google Drive"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    )}
                     <button
                       type="button"
                       onClick={handleRemovePhoto}
@@ -1191,19 +1178,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 <p className="text-xs text-slate-400 py-10">Foto tidak tersedia.</p>
               )}
             </div>
-            {modalPhoto.driveViewUrl && (
-              <div className="mt-3 flex justify-end">
-                <a
-                  href={modalPhoto.driveViewUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-xs font-semibold transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Buka di Google Drive</span>
-                </a>
-              </div>
-            )}
           </div>
         </div>
       )}
