@@ -1664,16 +1664,7 @@ function revisiPembayaranApi(data, session) {
   // Intent durable harus tersimpan sebelum sheet operasional pertama diubah.
   simpanPendingTransaksiT4_(pendingRevision);
   selesaikanPendingTransaksiT4_(ss, pendingRevision);
-  // JANGAN menimpa kolom H (nama kasir asli); simpan aktor & detail revisi di kolom K (CATATAN).
-  // Tulis penanda idempotensi di RIWAYAT dan cache setelah pembaruan saldo/status berhasil.
-  sheetRiwayat.getRange(rowRiwayat, 5, 1, 3).setValues([[jumlahBaru, newRemaining, newMethod]]);
-  sheetRiwayat.getRange(rowRiwayat, 11).setValue(amanSel_(nextCatatan));
-  SpreadsheetApp.flush();
-  if (revPayCache && revPayCacheKey) {
-    try {
-      revPayCache.put(revPayCacheKey, "1", 21600);
-    } catch (eRevCachePut) {}
-  }
+  // Helper pemulihan sudah menulis marker final, flush, dan cache secara berurutan.
   var reviseMessage = customerFound
     ? "Transaksi " + noTransaksi + " berhasil direvisi."
     : "Transaksi " + noTransaksi + " berhasil direvisi. Peringatan: data master pelanggan (" + idPelanggan.trim() + ") sudah dihapus sehingga saldo tunggakan tidak dapat diperbarui.";
