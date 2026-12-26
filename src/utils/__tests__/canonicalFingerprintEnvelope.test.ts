@@ -176,4 +176,49 @@ describe('canonical fingerprint envelope — protocol vectors only', () => {
   });
 
 
+  it('rejects sparse fields, malformed tuples, and invalid envelope headers in both runtimes', async () => {
+    const sparse = new Array(2);
+    sparse[1] = ['present', 'value'];
+    const invalidInputs: unknown[] = [
+      { domain: 'x', schemaVersion: 1, fields: sparse },
+      { domain: '', schemaVersion: 1, fields: [] },
+      { domain: 'x', schemaVersion: 0, fields: [] },
+      { domain: 'x', schemaVersion: 1.5, fields: [] },
+      { domain: 'x', schemaVersion: Number.POSITIVE_INFINITY, fields: [] },
+      { domain: 'x', schemaVersion: 1, fields: [[]] },
+      { domain: 'x', schemaVersion: 1, fields: [['only-name']] },
+      { domain: 'x', schemaVersion: 1, fields: [['name', 'value', 'extra']] },
+      { domain: 'x', schemaVersion: 1, fields: [['', 'value']] }
+    ];
+    const gas = loadGasEncoder();
+    for (const input of invalidInputs) {
+      await expect(encodeCanonicalEnvelope(input as never)).rejects.toThrow();
+      expect(() => gas(input)).toThrow();
+    }
+  });
+
+  it('keeps null, empty string, and zero distinct across both runtimes', async () => {
+    const values = [null, '', 0] as const;
+    const ts = await Promise.all(values.map((value) => encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', value]]
+    })));
+    const gas = loadGasEncoder();
+    const gasResults = values.map((value) => gas({
+      domain: 'x', schemaVersion: 1, fields: [['value', value]]
+    }));
+    expect(new Set(ts.map((result) => result.sha256Hex)).size).toBe(3);
+    expect(gasResults).toEqual(ts);
+  });
+
+  it('serializes negative zero as JSON zero identically across both runtimes', async () => {
+    const negative = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', -0]]
+    });
+    const positive = await encodeCanonicalEnvelope({
+      domain: 'x', schemaVersion: 1, fields: [['value', 0]]
+    });
+    expect(negative).toEqual(positive);
+    expect(loadGasEncoder()({ domain: 'x', schemaVersion: 1, fields: [['value', -0]] })).toEqual(negative);
+  });
+
 });
