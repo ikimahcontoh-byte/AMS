@@ -719,6 +719,14 @@ function ambilFotoMeterApi_(fileIdOrRef, session) {
       return { success: false, status: "error", message: "Foto meter tidak ditemukan." };
     }
 
+    // Defense in depth: spreadsheet reference/cache is not proof that the
+    // Drive file belongs to this staging environment's photo folder tree.
+    // Always validate the actual Drive parent path before reading file bytes.
+    if (typeof isFileWithinStagingPhotoTree_ !== "function" ||
+        !isFileWithinStagingPhotoTree_(file)) {
+      return { success: false, status: "error", message: "Akses foto ditolak: file berada di luar folder foto staging." };
+    }
+
     var blob = file.getBlob();
     var bytes = blob.getBytes();
     if (!bytes || bytes.length === 0) {
