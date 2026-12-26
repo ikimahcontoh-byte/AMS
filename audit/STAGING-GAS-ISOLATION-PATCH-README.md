@@ -9,8 +9,9 @@ Baseline: `main` at `0be35f6a7748eb91caff4ea6c3f56240ca631ecf`.
 - Add `StagingConfig.gs` with fail-closed staging identity and Drive-boundary checks.
 - Require the active bound spreadsheet ID to match `AMS_EXPECTED_SPREADSHEET_ID`.
 - Require the spreadsheet to be directly inside the configured staging root Drive folder.
-- Require photo, backup, and snapshot folders to be descendants of that root.
+- Require photo, backup, and snapshot folders to be separate direct children of that root.
 - Restrict API POST requests (including login) and ping to the configured staging environment.
+- Hide the normal spreadsheet menu unless staging identity checks pass, and guard every normal menu action (including reset/setup, reconciliation, period close, and migration).
 - Store meter photos only under the configured photo folder; reject deletion of files outside that folder tree.
 - Create reset, master-replacement, and migration backups only inside the configured backup folder.
 - Restrict backup cleanup to that configured backup folder. The global Drive search fallback is removed.
@@ -43,7 +44,7 @@ Do not reuse the production spreadsheet, production Drive folders, or production
 | `AMS_BACKUP_FOLDER_ID` | ID of `BACKUP AIR` |
 | `AMS_SNAPSHOT_FOLDER_ID` | ID of `SNAPSHOT AIR` |
 
-4. Confirm the spreadsheet is directly inside the configured root folder and all three child folders are inside that root.
+4. Confirm the spreadsheet is directly inside the configured root folder and the three distinct photo/backup/snapshot folders are direct children of that root.
 5. Run the normal non-destructive initial sheet setup function only after reviewing the staging spreadsheet is blank. Do **not** run total reset or migration as a bootstrap step.
 6. Before deployment, run the static checks and the manual isolation tests below. Do not deploy until they pass.
 
@@ -53,7 +54,7 @@ Do not reuse the production spreadsheet, production Drive folders, or production
 - Environment other than `STAGING`: request is blocked.
 - Active spreadsheet ID mismatch: request is blocked.
 - Spreadsheet outside the configured root: request is blocked.
-- Photo/backup/snapshot folder outside the configured root: request is blocked.
+- Photo/backup/snapshot folder outside the configured root, not a direct child, or sharing an ID with another configured folder: request is blocked.
 - Photo deletion target outside the configured photo folder tree: deletion is refused.
 - Backup creation failure: the calling reset/import/migration path must abort before its business mutation.
 
