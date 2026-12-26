@@ -191,6 +191,17 @@ function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
+  // T7-01: rekonsiliasi transaksi khusus Admin, READ-ONLY.
+  // Jalankan sebelum LockService utama karena diagnostik mengambil ScriptLock sendiri.
+  if (action === "reconcileTransactions") {
+    var authReconcile = requireAuth(token, "admin", true);
+    var reconcileRes = authReconcile.ok
+      ? diagnostikKonsistensiTransaksi_()
+      : authReconcile.response;
+    return ContentService.createTextOutput(JSON.stringify(reconcileRes))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
   // Layani getAllData terautentikasi SEBELUM LockService agar pembacaan data tidak menahan aksi tulis
   if (action === "getAllData") {
     var authAllFast = requireAuth(token, null, true);
