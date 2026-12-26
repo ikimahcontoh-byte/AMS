@@ -66,7 +66,7 @@ A verifier must:
 - fail if there is a BOM, newline, whitespace insertion, key reordering, changed Unicode normalization, or uppercase digest;
 - consume these fixtures unchanged in both TypeScript and Apps Script test harnesses when those harnesses are implemented.
 
-The values were generated from the literal canonical text using compact JSON serialization, UTF-8 encoding, and a SHA-256 implementation independent of any AMS application code. They have not yet been verified by a second runtime implementation.
+The five values were independently rechecked from the literal canonical text using Python's hashlib.sha256 and direct UTF-8 byte encoding. All five SHA-256 digests and all five UTF-8 hexadecimal byte strings matched exactly. This verifies the reference values, not TypeScript/GAS implementation parity.
 
 ## 5. Required negative and metamorphic fixtures still outstanding
 
@@ -87,7 +87,7 @@ Those cases require a finalized per-operation schema and must not be invented fr
 | Gate | Status |
 |---|---|
 | Literal canonical text and UTF-8 bytes | DOCUMENTED |
-| SHA-256 known answers | GENERATED; independent second-implementation verification pending |
+| SHA-256 known answers | GENERATED AND VERIFIED AGAINST PYTHON hashlib.sha256; all five digest and UTF-8 hex values match the literal canonical text |
 | TypeScript consumer | NOT IMPLEMENTED |
 | Apps Script consumer | NOT IMPLEMENTED |
 | Cross-runtime parity | NOT RUN |
