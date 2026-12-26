@@ -47,3 +47,18 @@ A remaining recovery gap exists if execution fails after a customer balance has 
 
 - `Code.gs`
 - `Api.gs`
+
+
+## T4-01 — Re-check against current source (26 Dec 2026)
+
+The detailed audit report's cited line ordering is stale relative to the current `main` source: the current `revisiPembayaranApi` already writes `PEMBAYARAN`, `DATA PELANGGAN`, `INPUT METER`, and archive mirrors before the final `RIWAYAT PEMBAYARAN` update, then flushes, then writes the 6-hour cache marker. The current `batalkanPembayaran` also updates the payment mirror, customer balance, meter status, and archive before setting `RIWAYAT PEMBAYARAN` to `DIBATALKAN` and flushing. These order changes are already present in the branch baseline and were not newly introduced by this PR.
+
+However, a hard execution interruption after a balance write but before the final RIWAYAT marker can still leave a partial operation. A later retry may recalculate from the already-mutated balance and apply the delta again. Cancellation has no durable operation-intent record. This residual recovery risk is **still open**; T4-01 is not complete.
+
+A safe fix needs a durable pending intent with absolute target values plus a fail-closed guard so another payment for the same customer cannot overtake recovery. A simple reordering, cache-only marker, or early `DIBATALKAN` marker is not sufficient. No such mechanism has been added yet because it needs dedicated fault-injection/runtime verification on the staging spreadsheet.
+
+### Revised Wave 1B status
+
+- T7-01: code added; staging runtime execution and result review pending.
+- T3-02: flush-before-old-photo-cleanup added; staging runtime failure-path test pending.
+- T4-01: open; current source already contains the audit's basic write-order recommendation, but durable recovery from interruption remains unresolved.
