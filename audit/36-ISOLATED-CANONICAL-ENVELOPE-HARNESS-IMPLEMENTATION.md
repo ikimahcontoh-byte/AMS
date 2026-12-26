@@ -57,3 +57,16 @@ The VM test double exercises the .gs source semantics but is not a substitute fo
 These files are isolated helpers. No caller imports or invokes them. They cannot authorize a payment write, replay, transaction recovery, or queue action. No transaction journal or spreadsheet schema was created. No business logic, billing calculation, authentication, offline queue, or PWA behavior was changed.
 
 T4-01 remains OPEN. Before integration, resolve the business decisions in #33/#35, add negative/metamorphic vectors, run the new test suite and type-check/build, then validate the Apps Script helper in a disposable staging project with synthetic data and no production resources.
+
+
+## 6. Independent hardening review follow-up
+
+A source review identified that the Apps Script duplicate-name tracker originally used a normal object. Inherited property names (notably `__proto__`, `constructor`, and `toString`) are unsafe keys for that pattern. The tracker now uses `Object.create(null)`, and regression tests cover those names.
+
+Additional tests now cover:
+- Unicode payload parity (including an emoji and accented character) across TypeScript and the Apps Script VM harness.
+- Field order sensitivity, which is intentional for the positional contract.
+- Rejection of undefined, BigInt, object, and array values in both helpers.
+- Explicit Node imports for Buffer and process so the strict TypeScript check does not depend on ambient Node globals.
+
+These are source-level/test additions only. They do not resolve the open business decisions or make the generic envelope safe for production mutation identity.

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { encodeCanonicalEnvelope } from '../canonicalFingerprintEnvelope';
 
@@ -79,6 +81,41 @@ describe('canonical fingerprint envelope — protocol vectors only', () => {
       { domain: 'x', schemaVersion: 1, fields: [['a', Number.NaN]] }
     ];
     for (const input of invalid) {
+      await expect(encodeCanonicalEnvelope(input as never)).rejects.toThrow();
+      expect(() => loadGasEncoder()(input)).toThrow();
+    }
+  });
+
+
+  it('rejects duplicate prototype-sensitive field names in the Apps Script encoder', () => {
+    const encoder = loadGasEncoder();
+    for (const name of ['__proto__', 'constructor', 'toString']) {
+      const input = { domain: 'x', schemaVersion: 1, fields: [[name, '1'], [name, '2']] };
+      expect(() => encoder(input)).toThrow();
+    }
+  });
+
+  it('preserves ordered fields and encodes non-ASCII text identically', async () => {
+    const input = {
+      domain: 'payment.cancel',
+      schemaVersion: 1,
+      fields: [['reason', 'Pembatalan 🚰 — café'], ['actor', 'admin']] as const
+    };
+    const ts = await encodeCanonicalEnvelope(input);
+    const gas = loadGasEncoder()(input);
+    expect(gas).toEqual(ts);
+    expect(ts.canonicalText.indexOf('reason')).toBeLessThan(ts.canonicalText.indexOf('actor'));
+    const reordered = await encodeCanonicalEnvelope({
+      ...input,
+      fields: [['actor', 'admin'], ['reason', 'Pembatalan 🚰 — café']] as const
+    });
+    expect(reordered.sha256Hex).not.toBe(ts.sha256Hex);
+  });
+
+  it('rejects unsupported scalar values in both encoders', async () => {
+    const invalidValues = [undefined, 1n, {}, []];
+    for (const value of invalidValues) {
+      const input = { domain: 'x', schemaVersion: 1, fields: [['a', value]] };
       await expect(encodeCanonicalEnvelope(input as never)).rejects.toThrow();
       expect(() => loadGasEncoder()(input)).toThrow();
     }

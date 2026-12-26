@@ -15,7 +15,8 @@ function amsEncodeCanonicalEnvelope_(input) {
   }
   if (!Array.isArray(input.fields)) throw new TypeError('fields wajib array');
 
-  var names = {};
+  // Null-prototype map avoids inherited keys such as __proto__, constructor, and toString.
+  var names = Object.create(null);
   var envelope = ['ams-fingerprint', input.domain, input.schemaVersion];
   input.fields.forEach(function(field) {
     if (!Array.isArray(field) || field.length !== 2 ||
