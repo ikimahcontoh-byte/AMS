@@ -4,7 +4,6 @@ export const MAX_METER_PHOTO_BYTES = 400 * 1024;
 export const MAX_METER_PHOTO_BASE64_CHARS = 546140;
 export const DEFAULT_METER_PHOTO_MAX_DIM = 800;
 export const DEFAULT_METER_PHOTO_QUALITY = 0.65;
-const MAX_CACHE_ENTRIES = 60;
 const SAFE_RETURNED_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const RASTER_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i;
 
@@ -15,8 +14,6 @@ export interface CompressedMeterPhoto {
   width: number;
   height: number;
 }
-
-const photoCache = new Map<string, string>();
 
 export function estimateBase64Bytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
@@ -133,8 +130,13 @@ export function compressMeterPhoto(
   });
 }
 
+/**
+ * Compatibility export for session cleanup callers. Private Drive photo
+ * responses are not cached because each online read must revalidate the
+ * file's current staging-folder location.
+ */
 export function clearPrivatePhotoCache(): void {
-  photoCache.clear();
+  // No private photo cache is maintained.
 }
 
 export async function fetchPrivateMeterPhoto(
@@ -147,12 +149,6 @@ export async function fetchPrivateMeterPhoto(
   if (!fileId) {
     throw new Error('Referensi foto meter tidak valid.');
   }
-  const cacheKey = `drive:${fileId}`;
-  const cached = photoCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
   const url = (webAppUrl || '').trim();
   if (!isValidGasWebAppUrl(url)) {
     throw new Error('URL sinkronisasi server belum diatur atau tidak valid.');
@@ -216,10 +212,6 @@ export async function fetchPrivateMeterPhoto(
     throw new Error('Format foto yang diterima dari server tidak valid.');
   }
 
-  if (photoCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = photoCache.keys().next().value;
-    if (oldestKey) photoCache.delete(oldestKey);
-  }
-  photoCache.set(cacheKey, dataUrl);
+  // Do not cache: the next request must re-check the Drive folder boundary.
   return dataUrl;
 }
