@@ -1485,6 +1485,14 @@ function revisiPembayaranApi(data, session) {
 
   var requestKey = String((data && data.actionId) || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 80);
   var revPayCacheKey = requestKey ? ("AIR_REVPAY_" + requestKey) : "";
+  var pendingIntent = ambilPendingTransaksiT4_(noTransaksi);
+  if (pendingIntent) {
+    if (pendingIntent.operation === "REVISE_PAYMENT" && String(pendingIntent.requestKey || "") === requestKey) {
+      selesaikanPendingTransaksiT4_(ss, pendingIntent);
+      return { success: true, alreadyProcessed: true, noTransaksi: noTransaksi, jumlahBayar: pendingIntent.jumlahBaru, sisaTunggakan: pendingIntent.newRemaining, message: "Revisi pembayaran dipulihkan dan diselesaikan." };
+    }
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Transaksi ini memiliki proses pemulihan yang belum selesai. Ulangi permintaan asli atau minta Admin memeriksanya sebelum perubahan lain." };
+  }
   var revPayCache = null;
   if (revPayCacheKey) {
     try {
@@ -1558,6 +1566,10 @@ function revisiPembayaranApi(data, session) {
 
   var idPelanggan = String(riwayat[rowRiwayat - 1][2] || "");
   var targetId = idPelanggan.trim().toUpperCase();
+  var pendingCustomerIntent = cariPendingPelangganT4_(targetId);
+  if (pendingCustomerIntent) {
+    return { success: false, status: "error", retryable: true, code: "PAYMENT_RECOVERY_PENDING", message: "Pelanggan ini memiliki transaksi yang perlu dipulihkan (" + pendingCustomerIntent.noTransaksi + "). Selesaikan pemulihan terlebih dahulu." };
+  }
   var customerRows = sheetPelanggan.getDataRange().getValues();
   var customerRow = -1;
   var customerBalance = 0;
@@ -1610,21 +1622,10 @@ function revisiPembayaranApi(data, session) {
   var revNote = "Direvisi oleh " + actorName + " (" + revServerTs + "): " + cleanAlasan + (requestKey ? " [id:" + requestKey + "]" : "");
   var nextCatatan = existingCatatan ? (existingCatatan + " | " + revNote) : revNote;
 
-  if (sheetPembayaran && paymentRow !== -1) {
-    sheetPembayaran.getRange(paymentRow, 6, 1, 4).setValues([[
-      jumlahBaru,
-      newRemaining,
-      newPaymentStatus,
-      amanSel_(String(data.keterangan || "Pembayaran Air") + " (" + actorName + ") - Revisi: " + cleanAlasan)
-    ]]);
-  }
-
   var meterSisaTagihan = customerFound ? newBalance : newRemaining;
   var meterTerbayar = 0;
   var meterStatus = newCustomerStatus;
   if (customerFound) {
-    sheetPelanggan.getRange(customerRow, 4, 1, 2).setValues([[newBalance, newCustomerStatus]]);
-
     var sheetInput = ss.getSheetByName("INPUT METER");
     if (sheetInput) {
       var inputRows = sheetInput.getDataRange().getValues();
@@ -1635,20 +1636,34 @@ function revisiPembayaranApi(data, session) {
           meterSisaTagihan = Math.max(0, newBalance);
           meterTerbayar = Math.max(0, meterTotal - meterSisaTagihan);
           meterStatus = meterSisaTagihan > 0 ? "BELUM LUNAS" : (meterRecorded ? "LUNAS" : "BELUM INPUT");
-          sheetInput.getRange(m + 1, 10).setValue(meterStatus);
           break;
         }
       }
     }
   }
-  if (closedCheck.isClosedPeriod && closedCheck.txMonthKey) {
-    sinkronkanBarisArsipTransaksi_(ss, closedCheck.txMonthKey, noTransaksi, {
-      jumlahBayar: jumlahBaru,
-      sisaTunggakan: newRemaining,
-      metode: newMethod,
-      catatan: nextCatatan
-    });
-  }
+
+  var paymentNote = String(data.keterangan || "Pembayaran Air") + " (" + actorName + ") - Revisi: " + cleanAlasan;
+  var pendingRevision = {
+    operation: "REVISE_PAYMENT",
+    noTransaksi: noTransaksi,
+    requestKey: requestKey,
+    idPelanggan: idPelanggan,
+    customerFound: customerFound,
+    customerBalanceTarget: newBalance,
+    customerStatusTarget: newCustomerStatus,
+    jumlahBaru: jumlahBaru,
+    newRemaining: newRemaining,
+    newMethod: newMethod,
+    newPaymentStatus: newPaymentStatus,
+    meterStatusTarget: meterStatus,
+    paymentNote: paymentNote,
+    nextCatatan: nextCatatan,
+    isClosedPeriod: closedCheck.isClosedPeriod,
+    txMonthKey: closedCheck.txMonthKey || ""
+  };
+  // Intent durable harus tersimpan sebelum sheet operasional pertama diubah.
+  simpanPendingTransaksiT4_(pendingRevision);
+  selesaikanPendingTransaksiT4_(ss, pendingRevision);
   // JANGAN menimpa kolom H (nama kasir asli); simpan aktor & detail revisi di kolom K (CATATAN).
   // Tulis penanda idempotensi di RIWAYAT dan cache setelah pembaruan saldo/status berhasil.
   sheetRiwayat.getRange(rowRiwayat, 5, 1, 3).setValues([[jumlahBaru, newRemaining, newMethod]]);
