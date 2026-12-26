@@ -30,6 +30,7 @@ function onOpen() {
     .addItem("💳 Proses Pembayaran / Cicilan", "dialogPembayaran")
     .addItem("📝 Revisi / Batalkan Pembayaran", "dialogRevisiPembayaran")
     .addItem("⚖️ Rekonsiliasi Kas Otomatis", "dialogRekonsiliasiKas")
+    .addItem("🔎 Diagnostik Konsistensi Transaksi", "jalankanDiagnostikKonsistensiTransaksi")
     .addSeparator()
     .addItem("🔄 Tutup Periode Bulanan (Ganti Bulan)", "konfirmasiTutupPeriode")
     .addItem("⚡ Sinkronkan Ulang Semua Data", "sinkronkanSemuaData")
@@ -2770,3 +2771,197 @@ function dialogBersihkanFotoArsipLama() {
   }
 }
 
+
+
+/**
+ * Diagnostik read-only T7-01.
+ * Membandingkan mirror PEMBAYARAN (A:I) dengan sumber utama RIWAYAT PEMBAYARAN (A:L).
+ * Tidak memperbaiki, menghapus, menambah, atau mengubah data apa pun.
+ */
+function diagnostikKonsistensiTransaksi_() {
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(10000);
+    if (!hasLock) {
+      return { success: false, message: "Server sedang sibuk. Ulangi diagnostik beberapa saat lagi." };
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
+    var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+    if (!sheetPembayaran || !sheetRiwayat) {
+      return {
+        success: false,
+        message: "Sheet PEMBAYARAN atau RIWAYAT PEMBAYARAN tidak ditemukan.",
+        missingSheets: [
+          !sheetPembayaran ? "PEMBAYARAN" : null,
+          !sheetRiwayat ? "RIWAYAT PEMBAYARAN" : null
+        ].filter(function(v) { return !!v; })
+      };
+    }
+
+    var pembayaranRows = sheetPembayaran.getLastRow() >= 2
+      ? sheetPembayaran.getRange(2, 1, sheetPembayaran.getLastRow() - 1, Math.min(9, sheetPembayaran.getMaxColumns())).getValues()
+      : [];
+    var riwayatRows = sheetRiwayat.getLastRow() >= 2
+      ? sheetRiwayat.getRange(2, 1, sheetRiwayat.getLastRow() - 1, Math.min(12, sheetRiwayat.getMaxColumns())).getValues()
+      : [];
+
+    var normalizeId = function(value) { return String(value || "").trim(); };
+    var normalizeCustomer = function(value) { return normalizeId(value).toUpperCase(); };
+    var normalizeText = function(value) { return String(value || "").trim().toUpperCase(); };
+    var toAmount = function(value) {
+      var n = Number(value);
+      return isFinite(n) ? Math.round(n) : NaN;
+    };
+    var isRevisionOnly = function(method) {
+      var m = normalizeText(method);
+      return m === "REVISI METER" || m === "REVISI PEMBAYARAN";
+    };
+    var expectedStatus = function(method, remaining) {
+      var m = normalizeText(method);
+      if (m === "DIBATALKAN") return "DIBATALKAN";
+      if (m === "PENYESUAIAN") return "PENYESUAIAN";
+      return toAmount(remaining) <= 0 ? "LUNAS" : "CICILAN";
+    };
+
+    var paymentById = Object.create(null);
+    var historyById = Object.create(null);
+    var duplicatePembayaran = [];
+    var duplicateRiwayat = [];
+    var missingInRiwayat = [];
+    var missingInPembayaran = [];
+    var mismatches = [];
+    var skippedInternal = 0;
+
+    for (var p = 0; p < pembayaranRows.length; p++) {
+      var pId = normalizeId(pembayaranRows[p][0]);
+      if (!pId) continue;
+      if (!paymentById[pId]) paymentById[pId] = [];
+      paymentById[pId].push({ row: p + 2, values: pembayaranRows[p] });
+    }
+    for (var h = 0; h < riwayatRows.length; h++) {
+      var hId = normalizeId(riwayatRows[h][0]);
+      if (!hId) continue;
+      if (!historyById[hId]) historyById[hId] = [];
+      historyById[hId].push({ row: h + 2, values: riwayatRows[h] });
+    }
+
+    Object.keys(paymentById).forEach(function(id) {
+      if (paymentById[id].length > 1) {
+        duplicatePembayaran.push({ idTransaksi: id, rows: paymentById[id].map(function(x) { return x.row; }) });
+      }
+    });
+    Object.keys(historyById).forEach(function(id) {
+      if (historyById[id].length > 1) {
+        duplicateRiwayat.push({ idTransaksi: id, rows: historyById[id].map(function(x) { return x.row; }) });
+      }
+    });
+
+    for (var pi = 0; pi < pembayaranRows.length; pi++) {
+      var pr = pembayaranRows[pi];
+      var txId = normalizeId(pr[0]);
+      if (!txId) continue;
+      var matches = historyById[txId] || [];
+      if (matches.length === 0) {
+        missingInRiwayat.push({ idTransaksi: txId, rowPembayaran: pi + 2 });
+        continue;
+      }
+      if (matches.length !== 1 || (paymentById[txId] || []).length !== 1) continue;
+
+      var hr = matches[0].values;
+      var differences = [];
+      if (normalizeCustomer(pr[2]) !== normalizeCustomer(hr[2])) differences.push("ID_PELANGGAN");
+      if (toAmount(pr[5]) !== toAmount(hr[4])) differences.push("JUMLAH_BAYAR");
+      if (toAmount(pr[6]) !== toAmount(hr[5])) differences.push("SISA_TUNGGAKAN");
+      var historyMethod = normalizeText(hr[6]);
+      if (normalizeText(pr[7]) !== expectedStatus(historyMethod, hr[5])) differences.push("STATUS");
+      if (historyMethod !== "PENYESUAIAN" &&
+          toAmount(pr[4]) !== toAmount(hr[4]) + toAmount(hr[5])) differences.push("TOTAL_TAGIHAN");
+      if (differences.length) {
+        mismatches.push({
+          idTransaksi: txId,
+          rowPembayaran: pi + 2,
+          rowRiwayat: matches[0].row,
+          fields: differences
+        });
+      }
+    }
+
+    for (var hi = 0; hi < riwayatRows.length; hi++) {
+      var rr = riwayatRows[hi];
+      var rId = normalizeId(rr[0]);
+      if (!rId) continue;
+      var method = normalizeText(rr[6]);
+      if (isRevisionOnly(method)) {
+        skippedInternal++;
+        continue;
+      }
+      if (!paymentById[rId] || paymentById[rId].length === 0) {
+        missingInPembayaran.push({ idTransaksi: rId, rowRiwayat: hi + 2, metode: method });
+      }
+    }
+
+    var issueCount = duplicatePembayaran.length + duplicateRiwayat.length +
+      missingInRiwayat.length + missingInPembayaran.length + mismatches.length;
+    return {
+      success: true,
+      readOnly: true,
+      checkedAt: Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss"),
+      totals: {
+        rowsPembayaran: pembayaranRows.length,
+        rowsRiwayat: riwayatRows.length,
+        skippedInternalRevisionRows: skippedInternal,
+        duplicatePembayaran: duplicatePembayaran.length,
+        duplicateRiwayat: duplicateRiwayat.length,
+        missingInRiwayat: missingInRiwayat.length,
+        missingInPembayaran: missingInPembayaran.length,
+        mismatchedTransactions: mismatches.length,
+        totalIssueGroups: issueCount
+      },
+      details: {
+        duplicatePembayaran: duplicatePembayaran.slice(0, 100),
+        duplicateRiwayat: duplicateRiwayat.slice(0, 100),
+        missingInRiwayat: missingInRiwayat.slice(0, 100),
+        missingInPembayaran: missingInPembayaran.slice(0, 100),
+        mismatches: mismatches.slice(0, 100)
+      },
+      truncated: issueCount > 100
+    };
+  } catch (err) {
+    return { success: false, message: "Diagnostik gagal: " + String(err && err.message || err) };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (eRelease) {}
+    }
+  }
+}
+
+function jalankanDiagnostikKonsistensiTransaksi() {
+  if (typeof requireStagingMenuAction_ === "function" && !requireStagingMenuAction_()) return;
+  var ui = SpreadsheetApp.getUi();
+  var result = diagnostikKonsistensiTransaksi_();
+  if (!result || !result.success) {
+    ui.alert("Diagnostik Konsistensi Transaksi", (result && result.message) || "Diagnostik gagal.", ui.ButtonSet.OK);
+    return result;
+  }
+
+  Logger.log("T7-01 TRANSACTION CONSISTENCY REPORT: " + JSON.stringify(result));
+  var t = result.totals;
+  var summary = [
+    "Pemeriksaan selesai (READ-ONLY). Tidak ada data yang diubah.",
+    "",
+    "PEMBAYARAN: " + t.rowsPembayaran + " baris",
+    "RIWAYAT PEMBAYARAN: " + t.rowsRiwayat + " baris",
+    "Duplikat ID transaksi: " + (t.duplicatePembayaran + t.duplicateRiwayat),
+    "Tidak ada di RIWAYAT: " + t.missingInRiwayat,
+    "Tidak ada di PEMBAYARAN: " + t.missingInPembayaran,
+    "Transaksi dengan kolom berbeda: " + t.mismatchedTransactions,
+    "Baris internal revisi dilewati: " + t.skippedInternalRevisionRows,
+    "",
+    "Rincian maksimum 100 temuan per kategori tersedia di Apps Script > Executions > Logs."
+  ].join("\n");
+  ui.alert("Diagnostik Konsistensi Transaksi", summary, ui.ButtonSet.OK);
+  return result;
+}
