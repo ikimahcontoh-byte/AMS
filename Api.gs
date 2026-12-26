@@ -2687,6 +2687,16 @@ function sinkronkanSemuaDataDariApp(payload) {
   }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var pendingPaymentRecovery = cariPendingTransaksiT4ApaPun_();
+  if (pendingPaymentRecovery) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "PAYMENT_RECOVERY_PENDING",
+      message: "Sinkronisasi master ditahan karena transaksi " + pendingPaymentRecovery.noTransaksi + " masih menunggu pemulihan pembayaran. Selesaikan transaksi tertunda terlebih dahulu."
+    };
+  }
   var customers = Array.isArray(req.customers) ? req.customers : [];
   var meterRecords = Array.isArray(req.meterRecords) ? req.meterRecords : [];
   var transactions = Array.isArray(req.transactions) ? req.transactions : [];
