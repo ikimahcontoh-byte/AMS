@@ -21,6 +21,7 @@ function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu("💧 AIR System")
     .addItem("🔐 Cek Konfigurasi Staging", "showStagingConfigStatus_")
+    .addItem("👤 Buat Admin Pertama (STAGING)", "jalankanBootstrapAdminPertamaStaging")
     .addSeparator()
     .addItem("📊 Form Catat Meter Air", "dialogInputMeter")
     .addItem("✏️ Revisi Catatan Meter Pelanggan", "dialogRevisiMeter")
