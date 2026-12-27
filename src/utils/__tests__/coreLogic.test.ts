@@ -316,7 +316,7 @@ describe('offlineSync', () => {
     await clearOfflineDeadLetters(false);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
 
@@ -1079,7 +1079,7 @@ describe('offlineSync', () => {
 });
 
 describe('offlinePhotoStore cleanupOrphanOfflineMeterPhotos', () => {
-  afterEach(async () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
 
@@ -2614,7 +2614,7 @@ describe('Integrated fix: B1-V02 safe rollback + authoritative reconciliation + 
     });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
 
@@ -4121,7 +4121,7 @@ describe('V-04 fail-safe offline queue/dead-letter reading and inflight guard fo
 describe('Wave 1 hardening regressions', () => {
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbWave1Test/exec';
 
-  beforeEach(async () => {
+  beforeEach(() => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => store.get(k) ?? null,
