@@ -3181,8 +3181,10 @@ function sinkronkanSemuaDataDariApp(payload) {
     // Snapshot diambil setelah foto baru selesai diproses, tetapi sebelum perubahan sheet.
     // Jika pembacaan snapshot gagal, bersihkan hanya file yang benar-benar dibuat request ini.
     try {
-      oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow),5);
-      oldM=t3Snap(sheetInput,Math.max(1,lastInputRow),11);
+      // Include the full destination extent, not only getLastRow(): setNumberFormat()
+      // also mutates newly populated rows beyond the previous last content row.
+      oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow,cRows.length+1),5);
+      oldM=t3Snap(sheetInput,Math.max(1,lastInputRow,mRows.length+1),11);
       oldS=sheetSetting?{sh:sheetSetting,v:sheetSetting.getRange("B1:B7").getValues(),f:sheetSetting.getRange("B1:B7").getFormulas(),nf:sheetSetting.getRange("B1:B7").getNumberFormats()}:null;
     } catch(snapshotErr) {
       if(typeof hapusFotoMeterDrive_==="function")for(var snapPhotoIdx=0;snapPhotoIdx<newUploadedFotoRefs.length;snapPhotoIdx++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[snapPhotoIdx]);}catch(snapshotPhotoCleanupErr){console.error("Cleanup foto setelah snapshot gagal: "+snapshotPhotoCleanupErr);}}
