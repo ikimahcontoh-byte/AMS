@@ -2829,11 +2829,6 @@ function sinkronkanSemuaDataDariApp(payload) {
         message: "Sinkronisasi dibatalkan karena gagal membuat backup Google Drive yang aman (" + errBackup + "). Tidak ada data yang diubah."
       };
     }
-    try {
-      bersihkanBackupDriveLama_(MAX_DRIVE_BACKUPS, MAX_DAILY_BACKUP_DAYS);
-    } catch (errCleanup) {
-      console.error("Gagal membersihkan backup lama: " + errCleanup);
-    }
   }
 
   // Peta pelanggan untuk validasi silang status pelunasan (single source of truth: tunggakan > 0)
@@ -3250,6 +3245,13 @@ function sinkronkanSemuaDataDariApp(payload) {
       } catch (headerStyleErr) {
         console.warn("Gagal menerapkan format header LINK FOTO: " + headerStyleErr);
       }
+    }
+    // Retensi backup dijalankan hanya setelah penggantian data terverifikasi berhasil.
+    // Jika penulisan/rollback gagal, backup lama tetap dipertahankan untuk pemulihan.
+    try {
+      bersihkanBackupDriveLama_(MAX_DRIVE_BACKUPS, MAX_DAILY_BACKUP_DAYS);
+    } catch (errCleanup) {
+      console.error("Gagal membersihkan backup lama setelah replace-master berhasil: " + errCleanup);
     }
     // Foto lama hanya di-Trash setelah read-back sukses; kegagalan cleanup tidak membatalkan data.
     if(sheetInput&&typeof hapusFotoMeterDrive_==="function"){var keep={};for(var ki=0;ki<mRows.length;ki++){var rr=String(mRows[ki][10]||"").trim();if(rr){var ii=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(rr):"";if(ii)keep[ii]=true;keep[rr]=true;}}for(var oi in existingFotoMap){if(!Object.prototype.hasOwnProperty.call(existingFotoMap,oi))continue;var orf=existingFotoMap[oi],oid=typeof extractDriveFileIdGas_==="function"?extractDriveFileIdGas_(orf):"";if((!oid||!keep[oid])&&!keep[orf])try{hapusFotoMeterDrive_(orf);}catch(cleanErr){console.error("Cleanup foto lama tertunda: "+cleanErr);}}}
