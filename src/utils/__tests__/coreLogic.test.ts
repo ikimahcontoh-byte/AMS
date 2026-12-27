@@ -4564,5 +4564,66 @@ describe('Wave 1 hardening regressions', () => {
       vi.useRealTimers();
     }
   });
+  it('preserves an item enqueued by another tab while a flush removes its completed item', async () => {
+    let online = true;
+    let interleaveOnNextQueueRead = false;
+    let nestedEnqueue: Promise<Awaited<ReturnType<typeof sendOrQueueActionWithResult>>> | undefined;
+    const baseStorage = globalThis.localStorage;
+
+    vi.stubGlobal('navigator', {
+      get onLine() {
+        return online;
+      }
+    });
+
+    saveOfflineQueue([
+      {
+        id: 'q-flushing-A',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        username: 'petugas1',
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 100 },
+        attempts: 0
+      }
+    ]);
+
+    // Simulasikan tab kedua yang menulis B setelah tab flush membaca snapshot lama A,
+    // tetapi sebelum tab flush menulis hasil penghapusan A.
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => {
+        const snapshot = baseStorage.getItem(key);
+        if (key === 'air_system_offline_queue_v1' && interleaveOnNextQueueRead) {
+          interleaveOnNextQueueRead = false;
+          online = false;
+          nestedEnqueue = sendOrQueueActionWithResult(TEST_URL, 'tok-123', {
+            action: 'saveMeter',
+            id: 'B002',
+            meterKini: 200
+          });
+        }
+        return snapshot;
+      },
+      setItem: (key: string, value: string) => baseStorage.setItem(key, value),
+      removeItem: (key: string) => baseStorage.removeItem(key),
+      clear: () => baseStorage.clear()
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      interleaveOnNextQueueRead = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true })
+      };
+    }));
+
+    const synced = await flushOfflineActions(TEST_URL, 'tok-123');
+    const enqueueResult = await nestedEnqueue;
+    const remaining = loadOfflineQueue();
+
+    expect(synced).toBe(1);
+    expect(enqueueResult?.status).toBe('queued');
+    expect(remaining.map(item => item.payload.id)).toEqual(['B002']);
+  });
+
 });
 
