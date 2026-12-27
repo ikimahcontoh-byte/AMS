@@ -4630,10 +4630,12 @@ describe('Wave 1 hardening regressions', () => {
     const mockLocks = {
       request: vi.fn(async (
         name: string,
-        _options: { mode: string },
-        callback: () => Promise<unknown>
+        optionsOrCallback: { mode: string } | (() => Promise<unknown>),
+        maybeCallback?: () => Promise<unknown>
       ) => {
         lockRequests.push(name);
+        const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+        if (!callback) throw new Error('Web Lock callback missing');
         return callback();
       })
     };
