@@ -3177,8 +3177,17 @@ function sinkronkanSemuaDataDariApp(payload) {
     function t3Verify(sh,row,rows,cols){if(!sh)return rows.length===0;if(!rows.length)return true;var v=sh.getRange(row,1,rows.length,cols).getValues();for(var i=0;i<rows.length;i++)for(var j=0;j<cols;j++)if(!t3Eq(v[i][j],rows[i][j]))return false;return true;}
     function t3VerifySnap(p){if(!p)return true;var g=p.sh.getRange(1,1,p.n,p.c),v=g.getValues(),f=g.getFormulas(),nf=g.getNumberFormats();for(var i=0;i<p.n;i++)for(var j=0;j<p.c;j++)if(!t3Eq(v[i][j],p.v[i][j])||f[i][j]!==p.f[i][j]||nf[i][j]!==p.nf[i][j])return false;return true;}
     function t3Cleared(sh,start,end,cols){if(!sh||end<start)return true;var g=sh.getRange(start,1,end-start+1,cols),v=g.getValues(),f=g.getFormulas();for(var i=0;i<v.length;i++)for(var j=0;j<cols;j++)if(!t3Eq(v[i][j],"")||f[i][j])return false;return true;}
-    var oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow),5),oldM=t3Snap(sheetInput,Math.max(1,lastInputRow),11);
-    var oldS=sheetSetting?{sh:sheetSetting,v:sheetSetting.getRange("B1:B7").getValues(),f:sheetSetting.getRange("B1:B7").getFormulas(),nf:sheetSetting.getRange("B1:B7").getNumberFormats()}:null;
+    var oldC=null,oldM=null,oldS=null;
+    // Snapshot diambil setelah foto baru selesai diproses, tetapi sebelum perubahan sheet.
+    // Jika pembacaan snapshot gagal, bersihkan hanya file yang benar-benar dibuat request ini.
+    try {
+      oldC=t3Snap(sheetPelanggan,Math.max(1,lastCustomerRow),5);
+      oldM=t3Snap(sheetInput,Math.max(1,lastInputRow),11);
+      oldS=sheetSetting?{sh:sheetSetting,v:sheetSetting.getRange("B1:B7").getValues(),f:sheetSetting.getRange("B1:B7").getFormulas(),nf:sheetSetting.getRange("B1:B7").getNumberFormats()}:null;
+    } catch(snapshotErr) {
+      if(typeof hapusFotoMeterDrive_==="function")for(var snapPhotoIdx=0;snapPhotoIdx<newUploadedFotoRefs.length;snapPhotoIdx++){try{hapusFotoMeterDrive_(newUploadedFotoRefs[snapPhotoIdx]);}catch(snapshotPhotoCleanupErr){console.error("Cleanup foto setelah snapshot gagal: "+snapshotPhotoCleanupErr);}}
+      return{success:false,status:"error",code:"MASTER_REPLACEMENT_SNAPSHOT_FAILED",recovery:"NOT_STARTED",message:"Penggantian data dibatalkan karena snapshot data lama gagal dibuat. Sheet belum diubah; backup Drive dipertahankan. Foto baru yang dibuat request dibersihkan sebisa mungkin.",error:String(snapshotErr)};
+    }
     try {
     // In replace-master, initialize the LINK FOTO header only after snapshot so rollback restores it too.
     if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
