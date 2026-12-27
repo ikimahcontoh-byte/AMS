@@ -3083,6 +3083,16 @@ function diagnostikKonsistensiTransaksi_() {
 
     var issueCount = duplicatePembayaran.length + duplicateRiwayat.length +
       missingInRiwayat.length + missingInPembayaran.length + mismatches.length;
+    var omittedDetails = {
+      duplicatePembayaran: Math.max(0, duplicatePembayaran.length - 100),
+      duplicateRiwayat: Math.max(0, duplicateRiwayat.length - 100),
+      missingInRiwayat: Math.max(0, missingInRiwayat.length - 100),
+      missingInPembayaran: Math.max(0, missingInPembayaran.length - 100),
+      mismatches: Math.max(0, mismatches.length - 100)
+    };
+    var omittedDetailCount = omittedDetails.duplicatePembayaran +
+      omittedDetails.duplicateRiwayat + omittedDetails.missingInRiwayat +
+      omittedDetails.missingInPembayaran + omittedDetails.mismatches;
     return {
       success: true,
       readOnly: true,
@@ -3105,7 +3115,8 @@ function diagnostikKonsistensiTransaksi_() {
         missingInPembayaran: missingInPembayaran.slice(0, 100),
         mismatches: mismatches.slice(0, 100)
       },
-      truncated: issueCount > 100
+      omittedDetails: omittedDetails,
+      truncated: omittedDetailCount > 0
     };
   } catch (err) {
     return { success: false, message: "Diagnostik gagal: " + String(err && err.message || err) };
