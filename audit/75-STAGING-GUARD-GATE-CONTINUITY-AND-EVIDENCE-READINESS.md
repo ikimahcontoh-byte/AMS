@@ -1,6 +1,7 @@
 # Audit #75 — Staging Guard Gate Continuity & Evidence-Readiness Review
 
 **Tanggal:** 27 Desember 2026  
+**Correction:** metadata final diperbarui setelah commit Audit #75.  
 **Repository:** `ikimahcontoh-byte/AMS`  
 **PR:** #16 — Draft / Open / Unmerged  
 **Branch:** `work/wave1b-hardening-review`  
@@ -19,15 +20,15 @@ Tidak ada file aplikasi yang diedit. Tidak ada Apps Script function dijalankan. 
 
 ## 2. Status PR yang diverifikasi
 
-Metadata GitHub saat pemeriksaan:
+Metadata GitHub setelah commit Audit #75 dan verifikasi ulang:
 
 - PR #16: **OPEN**
 - Draft: **true**
 - Merged: **false**
 - Base branch: `staging/wave1b-transaction-safety`
 - Head branch: `work/wave1b-hardening-review`
-- Head SHA: `0760083269b83d62ba07c22e6e45749e98d44a2c`
-- Changed files: 53
+- Head SHA at final verification: `93354401c38323ec8217a5e6261a47a50c6dad17`
+- Changed files at final verification: 54
 
 PR tetap harus Draft/Open/Unmerged. Tidak ada merge, deployment, atau tindakan resource.
 
@@ -35,7 +36,7 @@ PR tetap harus Draft/Open/Unmerged. Tidak ada merge, deployment, atau tindakan r
 
 Ditemukan dua ketidaksinkronan dokumentasi yang tidak mengubah kode, tetapi perlu diperhatikan saat membaca bukti:
 
-1. Header Audit #73 menyebut head yang diperiksa `7dc46a57cd81827f649d500ce9a6f3c0392ffea5`, sedangkan Audit #74 menyebut baseline `66295ff786d39e159955b2068285797fb004435f`. Metadata PR saat audit ini menunjukkan head lebih baru, yaitu `0760083269b83d62ba07c22e6e45749e98d44a2c`.
+1. Header Audit #73 menyebut head yang diperiksa `7dc46a57cd81827f649d500ce9a6f3c0392ffea5`, sedangkan Audit #74 menyebut baseline `66295ff786d39e159955b2068285797fb004435f`. Metadata PR setelah commit Audit #75 menunjukkan head `93354401c38323ec8217a5e6261a47a50c6dad17` (54 changed files). SHA `0760083269b83d62ba07c22e6e45749e98d44a2c` adalah head sebelum Audit #75 dibuat.
 2. Deskripsi PR #16 belum mencerminkan seluruh progres dokumen staging guard #73 dan #74, dan beberapa bagian status lama dalam body masih merujuk progres sebelumnya.
 
 Interpretasi aman: Audit #73/#74 adalah artefak historis pada commit masing-masing, bukan bukti bahwa source/runtime pada head saat ini telah diuji. Tidak boleh menyimpulkan bahwa perbedaan SHA tersebut berarti source berubah atau tidak berubah tanpa perbandingan file dan bukti parity yang sesuai.
