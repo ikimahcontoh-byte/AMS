@@ -4642,7 +4642,7 @@ describe('Wave 1 hardening regressions', () => {
       {
         id: 'q-web-lock-A',
         createdAt: '2026-12-28T00:00:00.000Z',
-        username: 'petugas1',
+        username: 'admin1',
         payload: { action: 'saveMeter', id: 'LOCK001', meterKini: 150 },
         attempts: 0
       }
