@@ -27,8 +27,9 @@ Metadata GitHub setelah commit Audit #75 dan verifikasi ulang:
 - Merged: **false**
 - Base branch: `staging/wave1b-transaction-safety`
 - Head branch: `work/wave1b-hardening-review`
-- Head SHA at final verification: `93354401c38323ec8217a5e6261a47a50c6dad17`
-- Changed files at final verification: 54
+- Head SHA immediately before metadata-correction commit: `93354401c38323ec8217a5e6261a47a50c6dad17`
+- Changed files at verification: 54  
+Metadata correction commit: `411a9da008f377c71a83fd34c275ace732493627`
 
 PR tetap harus Draft/Open/Unmerged. Tidak ada merge, deployment, atau tindakan resource.
 
