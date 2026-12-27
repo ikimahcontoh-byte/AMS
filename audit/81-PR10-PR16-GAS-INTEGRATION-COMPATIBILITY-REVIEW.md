@@ -120,3 +120,10 @@ Four of the six PR #10 staging-support files are byte-identical at the compared 
 **Runtime parity: UNKNOWN.** This report does not establish that the live GAS project or deployment matches PR #10 or PR #16.
 
 **Deployment recommendation: DO NOT DEPLOY PR #16 GAS changes yet.** Complete E-01–E-10 and the targeted source/entrypoint review first.
+
+
+## 9. PR description consistency note
+
+The PR #16 description currently states that T4 business mutation semantics remain unchanged and that no recovery workflow is implemented. However, the source comparison above shows new pending-intent helpers and modifications to `prosesPembayaran`, `revisiPembayaranApi`, `batalkanPembayaran`, customer update/delete paths, reset, and master synchronization. This is a documentation/source-scope mismatch that must be reconciled before any integration or deployment decision.
+
+This observation does not establish that the new recovery path is correct or complete. It strengthens the requirement to keep T4 blocked and to review the exact payment write/replay behavior against the T4 readiness gate.
