@@ -2987,11 +2987,21 @@ function diagnostikKonsistensiTransaksi_() {
     // Financial mirror values must be present and whole-number amounts.
     // Do not coerce blank/null to zero or round fractional/corrupt values into a match.
     var toAmount = function(value) {
-      if (value === null || value === undefined || value === "") return NaN;
-      if (typeof value === "string" && value.trim() === "") return NaN;
-      if (typeof value === "boolean") return NaN;
-      var n = Number(value);
-      return isFinite(n) && Math.floor(n) === n ? n : NaN;
+      if (value === null || value === undefined || typeof value === "boolean") return NaN;
+      var n;
+      if (typeof value === "number") {
+        n = value;
+      } else if (typeof value === "string") {
+        var textValue = value.trim();
+        // Accept only plain base-10 integer text; reject hex, exponent, plus sign,
+        // separators, whitespace-only values, and other coercion surprises.
+        if (!/^-?(?:0|[1-9][0-9]*)$/.test(textValue)) return NaN;
+        n = Number(textValue);
+      } else {
+        return NaN;
+      }
+      return isFinite(n) && Math.floor(n) === n &&
+        Math.abs(n) <= 9007199254740991 ? n : NaN;
     };
     var isRevisionOnly = function(method) {
       var m = normalizeText(method);
