@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, staging/wave1b-transaction-safety]
 
 jobs:
   build-and-test:

@@ -2984,9 +2984,24 @@ function diagnostikKonsistensiTransaksi_() {
     var normalizeId = function(value) { return String(value || "").trim(); };
     var normalizeCustomer = function(value) { return normalizeId(value).toUpperCase(); };
     var normalizeText = function(value) { return String(value || "").trim().toUpperCase(); };
+    // Financial mirror values must be present and whole-number amounts.
+    // Do not coerce blank/null to zero or round fractional/corrupt values into a match.
     var toAmount = function(value) {
-      var n = Number(value);
-      return isFinite(n) ? Math.round(n) : NaN;
+      if (value === null || value === undefined || typeof value === "boolean") return NaN;
+      var n;
+      if (typeof value === "number") {
+        n = value;
+      } else if (typeof value === "string") {
+        var textValue = value.trim();
+        // Accept only plain base-10 integer text; reject hex, exponent, plus sign,
+        // separators, whitespace-only values, and other coercion surprises.
+        if (!/^-?(?:0|[1-9][0-9]*)$/.test(textValue)) return NaN;
+        n = Number(textValue);
+      } else {
+        return NaN;
+      }
+      return isFinite(n) && Math.floor(n) === n &&
+        Math.abs(n) <= 9007199254740991 ? n : NaN;
     };
     var isRevisionOnly = function(method) {
       var m = normalizeText(method);
@@ -3078,6 +3093,16 @@ function diagnostikKonsistensiTransaksi_() {
 
     var issueCount = duplicatePembayaran.length + duplicateRiwayat.length +
       missingInRiwayat.length + missingInPembayaran.length + mismatches.length;
+    var omittedDetails = {
+      duplicatePembayaran: Math.max(0, duplicatePembayaran.length - 100),
+      duplicateRiwayat: Math.max(0, duplicateRiwayat.length - 100),
+      missingInRiwayat: Math.max(0, missingInRiwayat.length - 100),
+      missingInPembayaran: Math.max(0, missingInPembayaran.length - 100),
+      mismatches: Math.max(0, mismatches.length - 100)
+    };
+    var omittedDetailCount = omittedDetails.duplicatePembayaran +
+      omittedDetails.duplicateRiwayat + omittedDetails.missingInRiwayat +
+      omittedDetails.missingInPembayaran + omittedDetails.mismatches;
     return {
       success: true,
       readOnly: true,
@@ -3100,7 +3125,8 @@ function diagnostikKonsistensiTransaksi_() {
         missingInPembayaran: missingInPembayaran.slice(0, 100),
         mismatches: mismatches.slice(0, 100)
       },
-      truncated: issueCount > 100
+      omittedDetails: omittedDetails,
+      truncated: omittedDetailCount > 0
     };
   } catch (err) {
     return { success: false, message: "Diagnostik gagal: " + String(err && err.message || err) };
