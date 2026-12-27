@@ -94,3 +94,16 @@ No source implementation, spreadsheet schema, billing logic, auth/session, offli
 **PR #16: keep OPEN / DRAFT / UNMERGED.**
 
 The next safe priority is to obtain and independently review the read-only staging identity evidence E-01–E-10. Do not start the conditional staging-guard source implementation or any mutative GAS runtime test while those identity items remain UNKNOWN.
+
+
+## 6. Follow-up CI confirmation for the documentation commit
+
+Audit #79 itself was committed as `6e7bc6e591ab60cdf063139a27f09e5a28690389`. That commit triggered workflow run #59 (`52126537398`) on the same PR #16:
+- Event: `pull_request`
+- Status: `completed`
+- Conclusion: `success`
+- Job: `build-and-test` — all steps completed successfully, including dependency install, security audit, TypeScript check, unit tests, and production build.
+
+This confirms the documentation-only commit did not break the configured CI. The detailed 146-test count and dependency audit output were captured on run #58 for the preceding source/workflow head; run #59's job summary confirms the test step succeeded but this review does not claim a separately re-extracted numerical test count from run #59.
+
+At the latest recheck, PR #16 remains OPEN / DRAFT / UNMERGED, with head `6e7bc6e591ab60cdf063139a27f09e5a28690389` and 59 changed files. No merge or deployment occurred.
