@@ -4625,5 +4625,42 @@ describe('Wave 1 hardening regressions', () => {
     expect(remaining.map(item => item.payload.id)).toEqual(['B002']);
   });
 
+  it('uses the shared Web Locks storage lock while selecting and removing flushed queue items', async () => {
+    const lockRequests: string[] = [];
+    const mockLocks = {
+      request: vi.fn(async (
+        name: string,
+        _options: { mode: string },
+        callback: () => Promise<unknown>
+      ) => {
+        lockRequests.push(name);
+        return callback();
+      })
+    };
+    vi.stubGlobal('navigator', { onLine: true, locks: mockLocks });
+    saveOfflineQueue([
+      {
+        id: 'q-web-lock-A',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        username: 'petugas1',
+        payload: { action: 'saveMeter', id: 'LOCK001', meterKini: 150 },
+        attempts: 0
+      }
+    ]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true })
+    }));
+
+    const synced = await flushOfflineActions(GAS_URL, 'tok-123');
+
+    expect(synced).toBe(1);
+    expect(lockRequests).toContain('air-offline-flush');
+    expect(lockRequests.filter(name => name === 'air-offline-storage').length).toBeGreaterThanOrEqual(2);
+    expect(loadOfflineQueue()).toHaveLength(0);
+  });
+
+
 });
 
