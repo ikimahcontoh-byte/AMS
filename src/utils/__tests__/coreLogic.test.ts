@@ -4580,7 +4580,7 @@ describe('Wave 1 hardening regressions', () => {
       {
         id: 'q-flushing-A',
         createdAt: '2026-12-28T00:00:00.000Z',
-        username: 'petugas1',
+        username: 'admin1',
         payload: { action: 'saveMeter', id: 'A001', meterKini: 100 },
         attempts: 0
       }
@@ -4594,7 +4594,7 @@ describe('Wave 1 hardening regressions', () => {
         if (key === 'air_system_offline_queue_v1' && interleaveOnNextQueueRead) {
           interleaveOnNextQueueRead = false;
           online = false;
-          nestedEnqueue = sendOrQueueActionWithResult(TEST_URL, 'tok-123', {
+          nestedEnqueue = sendOrQueueActionWithResult(GAS_URL, 'tok-123', {
             action: 'saveMeter',
             id: 'B002',
             meterKini: 200
@@ -4616,7 +4616,7 @@ describe('Wave 1 hardening regressions', () => {
       };
     }));
 
-    const synced = await flushOfflineActions(TEST_URL, 'tok-123');
+    const synced = await flushOfflineActions(GAS_URL, 'tok-123');
     const enqueueResult = await nestedEnqueue;
     const remaining = loadOfflineQueue();
 
