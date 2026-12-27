@@ -4121,7 +4121,7 @@ describe('V-04 fail-safe offline queue/dead-letter reading and inflight guard fo
 describe('Wave 1 hardening regressions', () => {
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbWave1Test/exec';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => store.get(k) ?? null,
