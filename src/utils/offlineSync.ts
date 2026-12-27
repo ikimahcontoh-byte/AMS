@@ -426,7 +426,7 @@ function trySaveDeadLetters(entries: OfflineRejection[]): boolean {
   }
 }
 
-async function await reportRejected(
+async function reportRejected(
   payload: Record<string, any>,
   message: string,
   code?: string,
@@ -498,7 +498,7 @@ function stamp(payload: Record<string, any>): Record<string, any> {
   };
 }
 
-async function await scheduleTransientBackoff(itemId: string, existingAttempts?: number): Promise<void> {
+async function scheduleTransientBackoff(itemId: string, existingAttempts?: number): Promise<void> {
   const count = (transientRetryCounts.get(itemId) || 0) + 1;
   transientRetryCounts.set(itemId, count);
   const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(count - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
@@ -508,7 +508,7 @@ async function await scheduleTransientBackoff(itemId: string, existingAttempts?:
   );
 }
 
-async function await updateQueue(
+async function updateQueue(
   idsToRemove: Set<string>,
   metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number }>
 ): Promise<void> {
@@ -747,7 +747,7 @@ export async function sendOrQueueActionWithResult(
       return enqueue();
     }
     // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
-    // Bila await reportRejected() mengembalikan false, event offline-storage-full & offline-rejected sudah dipancarkan
+    // Bila reportRejected() mengembalikan false, event offline-storage-full & offline-rejected sudah dipancarkan
     // dan hasil tetap rejected (aksi online ini memang belum berada di QUEUE_KEY).
     await reportRejected(stamped, data.message, data.code, requestOwner);
     return {
