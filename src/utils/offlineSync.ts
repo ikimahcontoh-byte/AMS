@@ -426,7 +426,7 @@ function trySaveDeadLetters(entries: OfflineRejection[]): boolean {
   }
 }
 
-async function reportRejected(
+async function await reportRejected(
   payload: Record<string, any>,
   message: string,
   code?: string,
@@ -498,7 +498,7 @@ function stamp(payload: Record<string, any>): Record<string, any> {
   };
 }
 
-async function scheduleTransientBackoff(itemId: string, existingAttempts?: number): Promise<void> {
+async function await scheduleTransientBackoff(itemId: string, existingAttempts?: number): Promise<void> {
   const count = (transientRetryCounts.get(itemId) || 0) + 1;
   transientRetryCounts.set(itemId, count);
   const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(count - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
@@ -508,7 +508,7 @@ async function scheduleTransientBackoff(itemId: string, existingAttempts?: numbe
   );
 }
 
-async function updateQueue(
+async function await updateQueue(
   idsToRemove: Set<string>,
   metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number }>
 ): Promise<void> {
@@ -747,7 +747,7 @@ export async function sendOrQueueActionWithResult(
       return enqueue();
     }
     // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
-    // Bila reportRejected() mengembalikan false, event offline-storage-full & offline-rejected sudah dipancarkan
+    // Bila await reportRejected() mengembalikan false, event offline-storage-full & offline-rejected sudah dipancarkan
     // dan hasil tetap rejected (aksi online ini memang belum berada di QUEUE_KEY).
     await reportRejected(stamped, data.message, data.code, requestOwner);
     return {
@@ -867,13 +867,13 @@ async function flushQueue(
             break;
           }
           // HTTP 401/403 berupa HTML/non-JSON/proxy error tidak boleh dianggap penolakan permanen transaksi.
-          await await await scheduleTransientBackoff(item.id, item.attempts);
+          await scheduleTransientBackoff(item.id, item.attempts);
           break;
         }
 
         if (errClass === 'retryable') {
           // HTTP 408/429/5xx dan status ambigu wajib retryable dengan backoff bertahap tanpa dead-letter.
-          scheduleTransientBackoff(item.id, item.attempts);
+          await scheduleTransientBackoff(item.id, item.attempts);
           break;
         }
 
@@ -896,7 +896,7 @@ async function flushQueue(
             // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
             break;
           }
-          await await updateQueue(new Set([item.id]));
+          await updateQueue(new Set([item.id]));
           if (sessionChangedOnHttp) break;
           continue;
         }
@@ -924,18 +924,18 @@ async function flushQueue(
             // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
             break;
           }
-          updateQueue(new Set([item.id]));
+          await updateQueue(new Set([item.id]));
           if (normalizeUsername(context.username) !== me) break;
           continue;
         }
         const backoffMs = NON_JSON_BACKOFF_MS[Math.min(attempts - 1, NON_JSON_BACKOFF_MS.length - 1)];
-        updateQueue(
+        await updateQueue(
           new Set(),
           new Map([[item.id, { attempts, nextRetryAt: Date.now() + backoffMs }]])
         );
       } else if (isTimeoutError(err)) {
         // Request timeout (AbortError/TimeoutError): retryable dengan backoff tanpa membuang item ke dead-letter.
-        scheduleTransientBackoff(item.id, item.attempts);
+        await scheduleTransientBackoff(item.id, item.attempts);
       }
       // Error jaringan/offline murni TIDAK pernah menaikkan attempts atau membuang item ke dead-letter.
       break;
@@ -945,7 +945,7 @@ async function flushQueue(
 
     if (data && data.success === true) {
       synced++;
-      updateQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
+      await updateQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
       if (sentOfflinePhotoRef) {
         deleteUnreferencedPhotos([sentOfflinePhotoRef]);
       }
@@ -971,7 +971,7 @@ async function flushQueue(
       // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
       break;
     }
-    updateQueue(new Set([item.id]));
+    await updateQueue(new Set([item.id]));
     if (sessionChanged) break;
   }
 
