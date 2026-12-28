@@ -12,7 +12,7 @@ Audit #91 found that unit tests verify Web Locks API invocation but do not prove
 
 ## 2. Execution boundary
 
-The user executed the tests in the AMS staging Codespaces environment using Playwright Chromium `161.0.8219.4`. The test harness used two independent pages/tabs in one browser context and same origin. **Tests A, B, and C passed** based on the terminal output supplied by the user. These results establish the tested Chromium/Codespaces environment only; they do not establish Android 9, Android 14, or desktop Chrome compatibility. Test D has not been reported as executed.
+The user executed the tests in the AMS staging Codespaces environment using Playwright Chromium `161.0.8219.4`. The test harness used two independent pages/tabs in one browser context and same origin. **Tests A, B, and C passed** based on the terminal output supplied by the user. These results establish the tested Chromium/Codespaces environment only; they do not establish Android 9, Android 14, or desktop Chrome compatibility. Test D was subsequently executed and passed as a characterization of the current behavior.
 
 Run only against the AMS staging Vite app and staging browser origin. Do not run against `banyu-ams.pages.dev`, production GAS, production Sheets, or a production browser profile.
 
@@ -104,7 +104,7 @@ This test characterizes F-91-02; it is not currently a pass/fail requirement bec
 
 **Expected current behavior:** clear empties local storage, but it does not cancel the request already sent by Tab A. The queue should remain empty after the response because the later queue update rereads current storage. This test must not be used with a real GAS request.
 
-**Decision needed before any code change:** should clear/reset merely clear pending local work, or must it also prevent/cancel a request that has already begun? A browser cannot reliably unsend a request already received by the server.
+**Observed behavior / recommendation:** clear/reset clears pending local work but does not cancel a request that has already begun. Keep this behavior for Wave 1 unless a separately approved product requirement calls for stronger cancellation semantics. A browser cannot reliably unsend a request already received by the server.
 
 ## 8. Evidence to record
 
@@ -125,12 +125,12 @@ Test on Android 9 + Chrome 138, Android 14 + Chrome, and desktop Chromium. A des
 | A — storage lock mutual exclusion | **PASS** | Web Locks available = `true`; Tab B remained blocked while Tab A held `air-offline-storage` = `true`; Tab B entered after release = `true`. |
 | B — concurrent enqueue | **PASS** | Both enqueue results were `queued`; each unique item appeared once; total queue count = `2`; test items were cleaned while preserving other queue entries. |
 | C — enqueue during in-flight flush | **PASS** | Tab A flush was held in-flight; Tab B enqueue returned `queued`; item B remained present during flush; flush synced exactly one item; item A remaining = `0`; item B remaining = `1`; test items were cleaned while preserving other queue entries. |
-| D — clear during in-flight flush | **NOT RUN / DECISION PENDING** | Characterization only; no product behavior decision has been made. |
+| D — clear during in-flight flush | **PASS (current behavior characterized)** | Fetch was held in-flight = `true`; queue empty immediately after clear = `true`; flush result = `1` after releasing the held response; final queue count = `0`. The already-started request completed, but its item was not reinserted into the local queue. |
 
 Runtime used Playwright Chromium `161.0.8219.4` in Codespaces. This is not a substitute for real-device verification. No evidence has yet been supplied for Android 9 Chrome 138, Android 14 Chrome, or desktop Chrome installed outside the Codespaces runner.
 
 ## 10. Exit criteria
 
-Tests A–C are now verified in the Codespaces Playwright Chromium environment. Do not mark cross-device runtime verification complete until Tests A–C also pass on Android 9 + Chrome 138, Android 14 + Chrome, and desktop Chromium/Chrome. Test D is a characterization and requires a product decision before changing implementation.
+Tests A–D are now verified/characterized in the Codespaces Playwright Chromium environment. Test D confirms that clearing the local queue does not cancel a request already in flight; after that request completes, its item is not reinserted into the local queue. **Recommendation:** retain this behavior for Wave 1 and document the limitation; do not add cancellation semantics without a separate product requirement, because a request already received by the server cannot reliably be unsent and local cancellation could misrepresent server-side transaction state. Do not mark cross-device runtime verification complete until Tests A–C also pass on Android 9 + Chrome 138, Android 14 + Chrome, and desktop Chromium/Chrome.
 
 No application source, GAS, Sheets, Drive, schema, billing, auth, CI, or deployment changes are authorized by this test plan.
