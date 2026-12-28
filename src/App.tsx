@@ -6049,8 +6049,8 @@ export default function App() {
         'air_system_checkpoint_v5'
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
-    clearOfflineQueue(false);
-    clearOfflineDeadLetters(false);
+    await clearOfflineQueue(false);
+    await clearOfflineDeadLetters(false);
     setDeadLetterCount(0);
     clearPrivatePhotoCache();
     void clearAllOfflineMeterPhotos();
@@ -6164,8 +6164,8 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  clearOfflineDeadLetters();
+                onClick={async () => {
+                  await clearOfflineDeadLetters();
                   setDeadLetterCount(getDeadLetterCountForCurrentUser());
                   void pullLatestDataFromCloud({ force: true, silent: false });
                 }}

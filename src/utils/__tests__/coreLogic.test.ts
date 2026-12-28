@@ -277,7 +277,7 @@ describe('offlineSync', () => {
   let eventTarget: EventTarget;
   let throwQuotaOnLargeQueue: boolean;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     store = new Map<string, string>();
     eventTarget = new EventTarget();
     throwQuotaOnLargeQueue = false;
@@ -312,8 +312,8 @@ describe('offlineSync', () => {
 
     setWritesBlockedByApiVersion(false);
     setOfflineContext({ username: 'petugas1', periode: 'Desember 2026', getActivePhotoRefs: undefined });
-    clearOfflineQueue(false);
-    clearOfflineDeadLetters(false);
+    await clearOfflineQueue(false);
+    await clearOfflineDeadLetters(false);
   });
 
   afterEach(() => {
@@ -395,7 +395,7 @@ describe('offlineSync', () => {
     expect(warnings[0].message).toContain('foto gagal diunggah');
   });
 
-  it('classifies queue ownership strictly and preserves other and unowned items on partial clear', () => {
+  it('classifies queue ownership strictly and preserves other and unowned items on partial clear', async () => {
     expect(classifyOfflineOwner('petugas1', 'petugas1')).toBe('current');
     expect(classifyOfflineOwner('PETUGAS1', ' petugas1 ')).toBe('current');
     expect(classifyOfflineOwner('petugas1', 'admin1')).toBe('other');
@@ -419,11 +419,11 @@ describe('offlineSync', () => {
     expect(getPendingOfflineCountForCurrentUser()).toBe(0);
     expect(hasPendingOfflineActions()).toBe(false);
     expect(hasAnyPendingOfflineActions()).toBe(true);
-    clearOfflineQueue(true);
+    await clearOfflineQueue(true);
     expect(loadOfflineQueue()).toHaveLength(3);
 
     setOfflineContext({ username: 'petugas1' });
-    clearOfflineQueue(true);
+    await clearOfflineQueue(true);
     expect(loadOfflineQueue().map(i => i.id)).toEqual(['q2', 'q3']);
   });
 
@@ -545,12 +545,12 @@ describe('offlineSync', () => {
 
     // Clearing as admin1 must NOT remove petugas1's dead-letter
     setOfflineContext({ username: 'admin1' });
-    clearOfflineDeadLetters(true);
+    await clearOfflineDeadLetters(true);
     expect(loadDeadLetters()).toHaveLength(1);
 
     // Clearing as petugas1 removes only petugas1's dead-letter
     setOfflineContext({ username: 'petugas1' });
-    clearOfflineDeadLetters(true);
+    await clearOfflineDeadLetters(true);
     expect(loadDeadLetters()).toHaveLength(0);
   });
 
@@ -700,11 +700,11 @@ describe('offlineSync', () => {
 
     // Petugas biasa (default onlyCurrentUser = true) tidak boleh menghapus dead-letter akun lain / unowned.
     setOfflineContext({ username: 'petugas1' });
-    clearOfflineDeadLetters(true);
+    await clearOfflineDeadLetters(true);
     expect(loadDeadLetters()).toHaveLength(3);
 
     // Reset admin (onlyCurrentUser = false) menghapus seluruh dead-letter lintas akun & unowned.
-    clearOfflineDeadLetters(false);
+    await clearOfflineDeadLetters(false);
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(loadDeadLetters()).toHaveLength(0);
     expect(deletedKeys).toContain(refOrphanAdmin);
@@ -712,7 +712,7 @@ describe('offlineSync', () => {
     expect(deletedKeys).not.toContain(refSharedQueue);
 
     // Saat antrean global juga dibersihkan, referensi bersama pun ikut dihapus.
-    clearOfflineQueue(false);
+    await clearOfflineQueue(false);
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(loadOfflineQueue()).toHaveLength(0);
     expect(deletedKeys).toContain(refSharedQueue);
@@ -2602,7 +2602,7 @@ describe('Integrated fix: B1-V02 safe rollback + authoritative reconciliation + 
     ...overrides
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => store.get(key) ?? null,
@@ -4121,7 +4121,7 @@ describe('V-04 fail-safe offline queue/dead-letter reading and inflight guard fo
 describe('Wave 1 hardening regressions', () => {
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbWave1Test/exec';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => store.get(k) ?? null,
@@ -4136,14 +4136,14 @@ describe('Wave 1 hardening regressions', () => {
     });
     vi.stubGlobal('navigator', { onLine: true });
     setWritesBlockedByApiVersion(false);
-    clearOfflineQueue();
-    clearOfflineDeadLetters();
+    await clearOfflineQueue();
+    await clearOfflineDeadLetters();
     setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
   });
 
-  afterEach(() => {
-    clearOfflineQueue();
-    clearOfflineDeadLetters();
+  afterEach(async () => {
+    await clearOfflineQueue();
+    await clearOfflineDeadLetters();
     vi.unstubAllGlobals();
   });
 
@@ -4406,8 +4406,8 @@ describe('Wave 1 hardening regressions', () => {
 
     for (const status of [401, 403]) {
       dispatchEvent.mockClear();
-      clearOfflineQueue(false);
-      clearOfflineDeadLetters(false);
+      await clearOfflineQueue(false);
+      await clearOfflineDeadLetters(false);
       saveOfflineQueue([
         {
           id: `q-auth-${status}`,
@@ -4449,8 +4449,8 @@ describe('Wave 1 hardening regressions', () => {
         const baseTime = new Date('2026-12-25T14:00:00Z').getTime();
         vi.setSystemTime(baseTime);
         dispatchEvent.mockClear();
-        clearOfflineQueue(false);
-        clearOfflineDeadLetters(false);
+        await clearOfflineQueue(false);
+        await clearOfflineDeadLetters(false);
 
         saveOfflineQueue([
           {
@@ -4564,5 +4564,105 @@ describe('Wave 1 hardening regressions', () => {
       vi.useRealTimers();
     }
   });
+  it('preserves an item enqueued by another tab while a flush removes its completed item', async () => {
+    let online = true;
+    let interleaveOnNextQueueRead = false;
+    let nestedEnqueue: Promise<Awaited<ReturnType<typeof sendOrQueueActionWithResult>>> | undefined;
+    const baseStorage = globalThis.localStorage;
+
+    vi.stubGlobal('navigator', {
+      get onLine() {
+        return online;
+      }
+    });
+
+    saveOfflineQueue([
+      {
+        id: 'q-flushing-A',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        username: 'admin1',
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 100 },
+        attempts: 0
+      }
+    ]);
+
+    // Simulasikan tab kedua yang menulis B setelah tab flush membaca snapshot lama A,
+    // tetapi sebelum tab flush menulis hasil penghapusan A.
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => {
+        const snapshot = baseStorage.getItem(key);
+        if (key === 'air_system_offline_queue_v1' && interleaveOnNextQueueRead) {
+          interleaveOnNextQueueRead = false;
+          online = false;
+          nestedEnqueue = sendOrQueueActionWithResult(GAS_URL, 'tok-123', {
+            action: 'saveMeter',
+            id: 'B002',
+            meterKini: 200
+          });
+        }
+        return snapshot;
+      },
+      setItem: (key: string, value: string) => baseStorage.setItem(key, value),
+      removeItem: (key: string) => baseStorage.removeItem(key),
+      clear: () => baseStorage.clear()
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      interleaveOnNextQueueRead = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true })
+      };
+    }));
+
+    const synced = await flushOfflineActions(GAS_URL, 'tok-123');
+    const enqueueResult = await nestedEnqueue;
+    const remaining = loadOfflineQueue();
+
+    expect(synced).toBe(1);
+    expect(enqueueResult?.status).toBe('queued');
+    expect(remaining.map(item => item.payload.id)).toEqual(['B002']);
+  });
+
+  it('uses the shared Web Locks storage lock while selecting and removing flushed queue items', async () => {
+    const lockRequests: string[] = [];
+    const mockLocks = {
+      request: vi.fn(async (
+        name: string,
+        optionsOrCallback: { mode: string } | (() => Promise<unknown>),
+        maybeCallback?: () => Promise<unknown>
+      ) => {
+        lockRequests.push(name);
+        const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+        if (!callback) throw new Error('Web Lock callback missing');
+        return callback();
+      })
+    };
+    vi.stubGlobal('navigator', { onLine: true, locks: mockLocks });
+    saveOfflineQueue([
+      {
+        id: 'q-web-lock-A',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        username: 'admin1',
+        payload: { action: 'saveMeter', id: 'LOCK001', meterKini: 150 },
+        attempts: 0
+      }
+    ]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true })
+    }));
+
+    const synced = await flushOfflineActions(GAS_URL, 'tok-123');
+
+    expect(synced).toBe(1);
+    expect(lockRequests).toContain('air-offline-flush');
+    expect(lockRequests.filter(name => name === 'air-offline-storage').length).toBeGreaterThanOrEqual(2);
+    expect(loadOfflineQueue()).toHaveLength(0);
+  });
+
+
 });
 

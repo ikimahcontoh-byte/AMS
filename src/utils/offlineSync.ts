@@ -84,6 +84,21 @@ let context: {
   getActivePhotoRefs?: () => Iterable<string>;
 } = {};
 let writesBlockedByApiVersion = false;
+let fallbackStorageLock: Promise<void> = Promise.resolve();
+
+/** Shared cross-tab lock for localStorage read-modify-write operations. */
+async function withOfflineStorageLock<T>(operation: () => T | Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request('air-offline-storage', { mode: 'exclusive' }, operation);
+  }
+  // Safe only within this JS context; browsers supporting multiple app tabs should use Web Locks.
+  const previous = fallbackStorageLock;
+  let release!: () => void;
+  fallbackStorageLock = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  try { return await operation(); } finally { release(); }
+}
 
 function normalizeUsername(value?: string | null): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -411,12 +426,13 @@ function trySaveDeadLetters(entries: OfflineRejection[]): boolean {
   }
 }
 
-function reportRejected(
+async function reportRejected(
   payload: Record<string, any>,
   message: string,
   code?: string,
   ownerUsername?: string
-): boolean {
+): Promise<boolean> {
+  return withOfflineStorageLock(() => {
   const cleanOwner = typeof ownerUsername === 'string' && ownerUsername.trim() ? ownerUsername.trim() : undefined;
   const entry: OfflineRejection = {
     action: String(payload?.action || ''),
@@ -470,6 +486,7 @@ function reportRejected(
   }
 
   return saved;
+  });
 }
 
 /** Tandai aksi dengan periode & waktu asli perangkat (dipakai server agar tidak salah bulan). */
@@ -481,36 +498,33 @@ function stamp(payload: Record<string, any>): Record<string, any> {
   };
 }
 
-function scheduleTransientBackoff(itemId: string, existingAttempts?: number): void {
+async function scheduleTransientBackoff(itemId: string, existingAttempts?: number): Promise<void> {
   const count = (transientRetryCounts.get(itemId) || 0) + 1;
   transientRetryCounts.set(itemId, count);
   const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(count - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
-  updateQueue(
+  await updateQueue(
     new Set(),
     new Map([[itemId, { attempts: existingAttempts || 0, nextRetryAt: Date.now() + backoffMs }]])
   );
 }
 
-function updateQueue(
+async function updateQueue(
   idsToRemove: Set<string>,
   metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number }>
-): void {
+): Promise<void> {
   if (idsToRemove.size === 0 && (!metaUpdates || metaUpdates.size === 0)) return;
-  for (const id of idsToRemove) {
-    transientRetryCounts.delete(id);
-  }
-  const latest = loadOfflineQueue()
-    .filter(item => !idsToRemove.has(item.id))
-    .map(item => {
-      const meta = metaUpdates?.get(item.id);
-      if (!meta) return item;
-      return {
-        ...item,
-        attempts: meta.attempts,
-        nextRetryAt: meta.nextRetryAt
-      };
-    });
-  saveOfflineQueue(latest);
+  await withOfflineStorageLock(() => {
+    for (const id of idsToRemove) transientRetryCounts.delete(id);
+    // Reread after acquiring the lock so concurrent enqueues are never overwritten by a stale snapshot.
+    const latest = loadOfflineQueue()
+      .filter(item => !idsToRemove.has(item.id))
+      .map(item => {
+        const meta = metaUpdates?.get(item.id);
+        if (!meta) return item;
+        return { ...item, attempts: meta.attempts, nextRetryAt: meta.nextRetryAt };
+      });
+    saveOfflineQueue(latest);
+  });
 }
 
 export type OfflineActionStatus = 'synced' | 'queued' | 'rejected' | 'failed';
@@ -567,6 +581,7 @@ export async function sendOrQueueActionWithResult(
         message: 'Aksi ini memerlukan koneksi langsung ke server dan tidak dapat disimpan ke antrean offline.'
       };
     }
+    return withOfflineStorageLock(async () => {
     const current = loadOfflineQueue();
     if (current.length >= MAX_QUEUE_SIZE) {
       if (isOfflinePhotoRef(stamped.fotoMeter)) {
@@ -655,6 +670,7 @@ export async function sendOrQueueActionWithResult(
       code: 'STORAGE_WRITE_FAILED',
       message: 'Antrean data offline gagal disimpan ke penyimpanan perangkat. Pastikan ruang browser tersedia lalu coba lagi.'
     };
+    });
   };
 
   if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -733,7 +749,7 @@ export async function sendOrQueueActionWithResult(
     // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
     // Bila reportRejected() mengembalikan false, event offline-storage-full & offline-rejected sudah dipancarkan
     // dan hasil tetap rejected (aksi online ini memang belum berada di QUEUE_KEY).
-    void reportRejected(stamped, data.message, data.code, requestOwner);
+    await reportRejected(stamped, data.message, data.code, requestOwner);
     return {
       status: 'rejected',
       ok: false,
@@ -791,9 +807,9 @@ async function flushQueue(
   if (!me) return 0;
 
   // Hanya kirim antrean milik akun aktif. Item milik akun lain maupun tanpa username (karantina) dilewati.
-  const queue = loadOfflineQueue().filter(
+  const queue = await withOfflineStorageLock(() => loadOfflineQueue().filter(
     item => classifyOfflineOwner(item.username, me) === 'current'
-  );
+  ));
   if (queue.length === 0) return 0;
 
   let synced = 0;
@@ -851,13 +867,13 @@ async function flushQueue(
             break;
           }
           // HTTP 401/403 berupa HTML/non-JSON/proxy error tidak boleh dianggap penolakan permanen transaksi.
-          scheduleTransientBackoff(item.id, item.attempts);
+          await scheduleTransientBackoff(item.id, item.attempts);
           break;
         }
 
         if (errClass === 'retryable') {
           // HTTP 408/429/5xx dan status ambigu wajib retryable dengan backoff bertahap tanpa dead-letter.
-          scheduleTransientBackoff(item.id, item.attempts);
+          await scheduleTransientBackoff(item.id, item.attempts);
           break;
         }
 
@@ -868,7 +884,7 @@ async function flushQueue(
           const serverMsg = errPayload && typeof errPayload.message === 'string' && errPayload.message.trim()
             ? errPayload.message.trim()
             : '';
-          const saved = reportRejected(
+          const saved = await reportRejected(
             item.payload,
             serverMsg
               ? `Permintaan ditolak server (HTTP ${status}) setelah ${attempts} percobaan: ${serverMsg}`
@@ -880,12 +896,12 @@ async function flushQueue(
             // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
             break;
           }
-          updateQueue(new Set([item.id]));
+          await updateQueue(new Set([item.id]));
           if (sessionChangedOnHttp) break;
           continue;
         }
         const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(attempts - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
-        updateQueue(
+        await updateQueue(
           new Set(),
           new Map([[item.id, { attempts, nextRetryAt: Date.now() + backoffMs }]])
         );
@@ -898,7 +914,7 @@ async function flushQueue(
         // Gunakan backoff bertahap dan batas maksimum agar antrean tidak macet selamanya.
         const attempts = (item.attempts || 0) + 1;
         if (attempts >= MAX_NON_JSON_ATTEMPTS) {
-          const saved = reportRejected(
+          const saved = await reportRejected(
             item.payload,
             `Respons server tidak valid (bukan JSON) setelah ${attempts} percobaan. Silakan periksa data lalu input ulang bila diperlukan.`,
             'NON_JSON_MAX_RETRIES',
@@ -908,18 +924,18 @@ async function flushQueue(
             // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
             break;
           }
-          updateQueue(new Set([item.id]));
+          await updateQueue(new Set([item.id]));
           if (normalizeUsername(context.username) !== me) break;
           continue;
         }
         const backoffMs = NON_JSON_BACKOFF_MS[Math.min(attempts - 1, NON_JSON_BACKOFF_MS.length - 1)];
-        updateQueue(
+        await updateQueue(
           new Set(),
           new Map([[item.id, { attempts, nextRetryAt: Date.now() + backoffMs }]])
         );
       } else if (isTimeoutError(err)) {
         // Request timeout (AbortError/TimeoutError): retryable dengan backoff tanpa membuang item ke dead-letter.
-        scheduleTransientBackoff(item.id, item.attempts);
+        await scheduleTransientBackoff(item.id, item.attempts);
       }
       // Error jaringan/offline murni TIDAK pernah menaikkan attempts atau membuang item ke dead-letter.
       break;
@@ -929,7 +945,7 @@ async function flushQueue(
 
     if (data && data.success === true) {
       synced++;
-      updateQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
+      await updateQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
       if (sentOfflinePhotoRef) {
         deleteUnreferencedPhotos([sentOfflinePhotoRef]);
       }
@@ -950,12 +966,12 @@ async function flushQueue(
       break; // respons tidak valid / server sibuk: urutan tetap dijaga
     }
     // Ditolak permanen: catat dengan pemilik ASLI lalu pindahkan ke dead-letter agar TIDAK memblokir item di belakangnya.
-    const saved = reportRejected(item.payload, data?.message || 'Ditolak server.', data?.code, itemOwner);
+    const saved = await reportRejected(item.payload, data?.message || 'Ditolak server.', data?.code, itemOwner);
     if (!saved) {
       // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
       break;
     }
-    updateQueue(new Set([item.id]));
+    await updateQueue(new Set([item.id]));
     if (sessionChanged) break;
   }
 
@@ -1014,7 +1030,8 @@ export function hasInflightActions(): boolean {
 }
 
 /** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat (default: hanya milik akun saat ini). */
-export function clearOfflineDeadLetters(onlyCurrentUser = true): void {
+export async function clearOfflineDeadLetters(onlyCurrentUser = true): Promise<void> {
+  await withOfflineStorageLock(() => {
   try {
     const all = loadDeadLetters();
     let removed: OfflineRejection[] = [];
@@ -1049,10 +1066,12 @@ export function clearOfflineDeadLetters(onlyCurrentUser = true): void {
   } catch {
     // ignore storage errors
   }
+  });
 }
 
 /** Bersihkan antrean aksi offline yang belum terkirim (default: hanya milik akun saat ini). */
-export function clearOfflineQueue(onlyCurrentUser = true): void {
+export async function clearOfflineQueue(onlyCurrentUser = true): Promise<void> {
+  await withOfflineStorageLock(() => {
   try {
     const all = loadOfflineQueue();
     let removed: OfflineActionItem[] = [];
@@ -1091,4 +1110,5 @@ export function clearOfflineQueue(onlyCurrentUser = true): void {
   } catch {
     // ignore storage errors
   }
+  });
 }
